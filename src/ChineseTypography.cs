@@ -891,7 +891,7 @@ namespace WordCraft
 
         private static string ConvertMatrixEnvironments(string s)
         {
-            return Regex.Replace(s, @"\\begin\{(pmatrix|bmatrix|vmatrix|matrix)\}([\s\S]*?)\\end\{\1\}", delegate(Match m)
+            return Regex.Replace(s, @"\\begin\{(pmatrix|bmatrix|vmatrix|cases|matrix)\}([\s\S]*?)\\end\{\1\}", delegate(Match m)
             {
                 string env = m.Groups[1].Value;
                 string body = m.Groups[2].Value.Replace("\r", " ").Replace("\n", " ");
@@ -912,6 +912,7 @@ namespace WordCraft
                 if (env == "pmatrix") return "(" + mat + ")";
                 if (env == "bmatrix") return "[" + mat + "]";
                 if (env == "vmatrix") return "|" + mat + "|";
+                if (env == "cases") return "{" + mat;
                 return mat;
             });
         }
@@ -920,6 +921,9 @@ namespace WordCraft
         {
             if (string.IsNullOrWhiteSpace(input)) return "";
             string s = input.Trim();
+
+            // Strip visual editor placeholder boxes before converting to Word linear math
+            s = s.Replace("\u25A1", "");
 
             // 1. Strip outer display/inline math delimiters if present
             if (s.Length >= 4 && s.StartsWith("$$") && s.EndsWith("$$"))

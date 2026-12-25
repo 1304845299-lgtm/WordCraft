@@ -1,5 +1,5 @@
-param(
-    [string]$Version = '1.0.2',
+﻿param(
+    [string]$Version = '1.1.0',
     [switch]$Rebuild,
     [string]$DllOverride = ''
 )
@@ -32,6 +32,10 @@ Copy-Item -Path (Join-Path $root 'install.ps1') -Destination $stageDir -Force
 Copy-Item -Path (Join-Path $root 'uninstall.ps1') -Destination $stageDir -Force
 Copy-Item -Path (Join-Path $root 'uninstall.bat') -Destination $stageDir -Force
 Copy-Item -Path (Join-Path $root 'README.md') -Destination $stageDir -Force
+$installGuidePath = Join-Path $root '安装说明.txt'
+if (Test-Path $installGuidePath) {
+    Copy-Item -Path $installGuidePath -Destination $stageDir -Force
+}
 
 # Standalone install.bat omits -Rebuild since end users only need the prebuilt DLL
 $standaloneInstallBat = "@echo off`r`nchcp 65001 >nul`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0install.ps1`"`r`npause`r`n"

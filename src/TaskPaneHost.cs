@@ -24,5 +24,22 @@ namespace WordCraft
         {
             _host.Child = new MainPanel(wordService);
         }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            InteractiveMathEditor ed = System.Windows.Input.Keyboard.FocusedElement as InteractiveMathEditor;
+            if (ed != null)
+            {
+                if (keyData == (Keys.Control | Keys.Z)) { ed.Undo(); return true; }
+                if (keyData == (Keys.Control | Keys.Y) || keyData == (Keys.Control | Keys.Shift | Keys.Z)) { ed.Redo(); return true; }
+                if (keyData == Keys.Back) { ed.Backspace(); return true; }
+                if (keyData == Keys.Delete) { ed.DeleteForward(); return true; }
+                if (keyData == Keys.Left) { ed.MoveLeft(); return true; }
+                if (keyData == Keys.Right) { ed.MoveRight(); return true; }
+                if (keyData == Keys.Up) { ed.MoveUp(); return true; }
+                if (keyData == Keys.Down) { ed.MoveDown(); return true; }
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
     }
 }

@@ -113,13 +113,21 @@ namespace WordCraft
         private StackPanel _docFigListPanel;
         private TextBox _tbTableCaption;
         private TextBox _tbTableCsv;
-        private TextBox _tbQuickHeaderH;
-        private TextBox _tbQuickDataH;
         private ComboBox _cbTblCaptionAlign;
         private ComboBox _cbTblHeaderAlign;
+        private TextBox _tbNewTblRows;
+        private TextBox _tbNewTblCols;
+        private CheckBox _chkNewTblWithCaption;
+        private ComboBox _cbTblBorderPreset;
+        private TextBox _tbSplitRows;
+        private TextBox _tbSplitCols;
+        private ComboBox _cbTblAlignScope;
         private StackPanel _tablePoolPanel;
         private StackPanel _docTableListPanel;
-        private TextBox _tbEqExpr;
+        private InteractiveMathEditor _mathEditor;
+        private TextBox _tbWordMathOutput;
+        private Button[] _eqPadBtns;
+        private UIElement[] _eqPadViews;
         private ComboBox _cbEqRefFormat;
         private StackPanel _docEqListPanel;
 
@@ -291,7 +299,7 @@ namespace WordCraft
             StackPanel titleStack = new StackPanel();
             titleStack.Children.Add(new TextBlock
             {
-                Text = "WordCraft 智排工作台 v1.0.2",
+                Text = "WordCraft 智排工作台 v1.1.0",
                 FontSize = 14,
                 FontWeight = FontWeights.Bold,
                 Foreground = Brushes.White
@@ -442,8 +450,13 @@ namespace WordCraft
                 _assetSubBtns[i].Style = (Style)Resources[i == index ? "NavTabBtnActiveStyle" : "NavTabBtnStyle"];
                 _assetSubViews[i].Visibility = (i == index) ? Visibility.Visible : Visibility.Collapsed;
             }
+            if (index == 2)
+            {
+                LoadTableRulerSilent();
+            }
             if (index == 3 && _docEqListPanel != null)
             {
+                UpdateWordMathOutput();
                 RefreshEquationScans(false);
             }
         }
@@ -772,28 +785,6 @@ namespace WordCraft
             _nsLineVal = AddNumericSlider(vBody, "行距数值", 0.8, 3.5, 0.05, 1.5, delegate(double v) { PushSpacingFromSliders(); });
             sp.Children.Add(WrapCard(vBody));
 
-            // Dynamic Table Column + Row Height card
-            _tableColsPanel = new StackPanel();
-            sp.Children.Add(WrapCard(_tableColsPanel));
-
-            // Dedicated Table Row Height card (always visible so user can tune three-line table row heights easily)
-            StackPanel thBody = new StackPanel();
-            thBody.Children.Add(SectionTitle("三线表行高精确调节（cm）"));
-            _nsHeaderRowH = AddNumericSlider(thBody, "表头行高 (cm)", 0.4, 2.5, 0.05, 0.85, delegate(double v) { });
-            _nsDataRowH = AddNumericSlider(thBody, "数据行高 (cm)", 0.4, 2.5, 0.05, 0.65, delegate(double v) { });
-            _chkExactRowH = new CheckBox { Content = "使用固定值（取消勾选为最小值，避免文字遮挡）", FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 2, 0, 5) };
-            thBody.Children.Add(_chkExactRowH);
-            WrapPanel thBtns = new WrapPanel();
-            thBtns.Children.Add(StyledButton("应用行高到当前表", "PrimaryBtnStyle", delegate
-            {
-                ApplyTableRowHeights(_nsHeaderRowH.Slider.Value, _nsDataRowH.Slider.Value);
-            }));
-            thBtns.Children.Add(ChipButton("紧凑 0.55", delegate { _nsHeaderRowH.SetSilent(0.70); _nsDataRowH.SetSilent(0.55); ApplyTableRowHeights(0.70, 0.55); }));
-            thBtns.Children.Add(ChipButton("标准 0.70", delegate { _nsHeaderRowH.SetSilent(0.85); _nsDataRowH.SetSilent(0.70); ApplyTableRowHeights(0.85, 0.70); }));
-            thBtns.Children.Add(ChipButton("宽松 0.90", delegate { _nsHeaderRowH.SetSilent(1.05); _nsDataRowH.SetSilent(0.90); ApplyTableRowHeights(1.05, 0.90); }));
-            thBody.Children.Add(thBtns);
-            sp.Children.Add(WrapCard(thBody));
-
             // Dynamic Image Width
             _imageRulerPanel = new StackPanel();
             _imageRulerPanel.Children.Add(SectionTitle("图片宽度（cm）"));
@@ -1063,19 +1054,33 @@ namespace WordCraft
 
             StackPanel figScan = new StackPanel();
             DockPanel fsh = new DockPanel();
-            Button btnSF = StyledButton("扫描已有图", "SecondaryBtnStyle", delegate { RefreshDocumentObjectScans(); });
-            DockPanel.SetDock(btnSF, Dock.Right);
-            fsh.Children.Add(btnSF);
+            StackPanel figBtns = new StackPanel { Orientation = Orientation.Horizontal };
+            Button btnRenFig = StyledButton("重排图编号", "SecondaryBtnStyle", delegate
+            {
+                RunAction("重排图编号", delegate
+                {
+                    int n = _word.RenumberAllCaptions("figure", _trackToggle.IsChecked == true);
+                    RefreshDocumentObjectScansSilent();
+                    SetStatus("已重排 " + n + " 个图编号并更新全部交叉引用");
+                });
+            });
+            btnRenFig.Margin = new Thickness(0, 0, 4, 0);
+            figBtns.Children.Add(btnRenFig);
+            figBtns.Children.Add(StyledButton("扫描已有图", "SecondaryBtnStyle", delegate { RefreshDocumentObjectScans(); }));
+            DockPanel.SetDock(figBtns, Dock.Right);
+            fsh.Children.Add(figBtns);
             fsh.Children.Add(SectionTitle("文档已有图（插引用 / 定位）"));
             figScan.Children.Add(fsh);
             _docFigListPanel = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
             figScan.Children.Add(_docFigListPanel);
             imgTab.Children.Add(WrapCard(figScan));
 
-            // Sub 2: Tables
+            // Sub 2: Tables (Pool & Scan TOP -> Normal Table Editor -> Merged Width/Height Card)
             StackPanel tblTab = new StackPanel { Margin = new Thickness(0, 0, 2, 8) };
+
+            // Card 1 (TOP): Excel / CSV Table Pool (supports both Normal Table and Three-Line Table)
             StackPanel tblAdd = new StackPanel();
-            tblAdd.Children.Add(SectionTitle("待插三线表（支持 Excel 制表符 / CSV）"));
+            tblAdd.Children.Add(SectionTitle("Excel / CSV 表格池（支持普通表 / 三线表）"));
             _tbTableCaption = new TextBox { Margin = new Thickness(0, 2, 0, 4), Text = "实验结果对比" };
             tblAdd.Children.Add(_tbTableCaption);
             _tbTableCsv = new TextBox
@@ -1086,8 +1091,7 @@ namespace WordCraft
                 Margin = new Thickness(0, 0, 0, 5)
             };
             tblAdd.Children.Add(_tbTableCsv);
-            WrapPanel tBtns = new WrapPanel();
-            tBtns.Children.Add(StyledButton("加入表格池", "PrimaryBtnStyle", delegate
+            tblAdd.Children.Add(StyledButton("加入表格池", "PrimaryBtnStyle", delegate
             {
                 TableAssetItem item = ParseTableCsv(_tbTableCaption.Text, _tbTableCsv.Text);
                 if (item == null) { SetStatus("表格数据不能为空"); return; }
@@ -1095,7 +1099,108 @@ namespace WordCraft
                 RefreshTablePoolUi();
                 SetStatus("已加入表格「" + item.Caption + "」");
             }));
-            tBtns.Children.Add(ChipButton("当前表转三线表", delegate
+            _tablePoolPanel = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+            tblAdd.Children.Add(_tablePoolPanel);
+            tblTab.Children.Add(WrapCard(tblAdd));
+
+            // Card 2 (TOP): Scan existing tables + Renumber
+            StackPanel tblScan = new StackPanel();
+            DockPanel tsh = new DockPanel();
+            StackPanel tblHeaderBtns = new StackPanel { Orientation = Orientation.Horizontal };
+            Button btnRenTbl = StyledButton("重排表编号", "SecondaryBtnStyle", delegate
+            {
+                RunAction("重排表编号", delegate
+                {
+                    int n = _word.RenumberAllCaptions("table", _trackToggle.IsChecked == true);
+                    RefreshDocumentObjectScansSilent();
+                    SetStatus("已重排 " + n + " 个表编号并更新全部交叉引用");
+                });
+            });
+            btnRenTbl.Margin = new Thickness(0, 0, 4, 0);
+            tblHeaderBtns.Children.Add(btnRenTbl);
+            tblHeaderBtns.Children.Add(StyledButton("扫描已有表", "SecondaryBtnStyle", delegate { RefreshDocumentObjectScans(); }));
+            DockPanel.SetDock(tblHeaderBtns, Dock.Right);
+            tsh.Children.Add(tblHeaderBtns);
+            tsh.Children.Add(SectionTitle("文档已有表（插引用 / 定位）"));
+            tblScan.Children.Add(tsh);
+            _docTableListPanel = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
+            tblScan.Children.Add(_docTableListPanel);
+            tblTab.Children.Add(WrapCard(tblScan));
+
+            // Card 3: Portable Normal Table Editor
+            StackPanel tblEditor = new StackPanel();
+            tblEditor.Children.Add(SectionTitle("普通表格便携编辑器"));
+
+            // Row 1: New blank standard table
+            WrapPanel newTblRow = new WrapPanel { Margin = new Thickness(0, 2, 0, 5) };
+            newTblRow.Children.Add(new TextBlock { Text = "行:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
+            _tbNewTblRows = new TextBox { Width = 34, Text = "4", Margin = new Thickness(3, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+            newTblRow.Children.Add(_tbNewTblRows);
+            newTblRow.Children.Add(new TextBlock { Text = "列:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
+            _tbNewTblCols = new TextBox { Width = 34, Text = "4", Margin = new Thickness(3, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+            newTblRow.Children.Add(_tbNewTblCols);
+            _cbTblBorderPreset = new ComboBox { Width = 86, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+            foreach (string bp in new string[] { "全框线", "外粗内细", "仅横线", "无边框" }) _cbTblBorderPreset.Items.Add(bp);
+            _cbTblBorderPreset.SelectedIndex = 0;
+            newTblRow.Children.Add(_cbTblBorderPreset);
+            _chkNewTblWithCaption = new CheckBox { Content = "带表题", IsChecked = true, FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+            newTblRow.Children.Add(_chkNewTblWithCaption);
+            newTblRow.Children.Add(StyledButton("插入空白表", "PrimaryBtnStyle", delegate
+            {
+                RunAction("插入空白普通表格", delegate
+                {
+                    int nr = Math.Max(1, Math.Min(50, (int)Math.Round(ParseD(_tbNewTblRows.Text, 4))));
+                    int nc = Math.Max(1, Math.Min(20, (int)Math.Round(ParseD(_tbNewTblCols.Text, 4))));
+                    string cap = (_chkNewTblWithCaption.IsChecked == true && _tbTableCaption != null) ? _tbTableCaption.Text.Trim() : "";
+                    string bp = GetSelectedBorderPresetKey();
+                    int cAlign = GetAlignFromCombo(_cbTblCaptionAlign);
+                    _word.InsertBlankStandardTableAtCursor(nr, nc, cap, bp, cAlign, _trackToggle.IsChecked == true);
+                    RefreshDocumentObjectScansSilent();
+                    SetStatus(string.Format("已插入 {0}×{1} 普通表格（{2}）", nr, nc, Convert.ToString(_cbTblBorderPreset.SelectedItem)));
+                });
+            }));
+            tblEditor.Children.Add(newTblRow);
+
+            // Row 2: Structure operations
+            tblEditor.Children.Add(new TextBlock { Text = "行列与单元格结构：", FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 2, 0, 2) });
+            WrapPanel structOps = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
+            structOps.Children.Add(ChipButton("上方插行", delegate { RunTableStruct("row_above", "已在上方插入 1 行"); }));
+            structOps.Children.Add(ChipButton("下方插行", delegate { RunTableStruct("row_below", "已在下方插入 1 行"); }));
+            structOps.Children.Add(ChipButton("左侧插列", delegate { RunTableStruct("col_left", "已在左侧插入 1 列"); }));
+            structOps.Children.Add(ChipButton("右侧插列", delegate { RunTableStruct("col_right", "已在右侧插入 1 列"); }));
+            structOps.Children.Add(ChipButton("删当前行", delegate { RunTableStruct("del_row", "已删除当前行"); }));
+            structOps.Children.Add(ChipButton("删当前列", delegate { RunTableStruct("del_col", "已删除当前列"); }));
+            structOps.Children.Add(ChipButton("合并单元格", delegate { RunTableStruct("merge", "已合并选中单元格"); }));
+            tblEditor.Children.Add(structOps);
+
+            // Row 3: Split cell
+            StackPanel splitRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+            splitRow.Children.Add(new TextBlock { Text = "拆行:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
+            _tbSplitRows = new TextBox { Width = 32, Text = "1", Margin = new Thickness(3, 0, 6, 0) };
+            splitRow.Children.Add(_tbSplitRows);
+            splitRow.Children.Add(new TextBlock { Text = "拆列:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
+            _tbSplitCols = new TextBox { Width = 32, Text = "2", Margin = new Thickness(3, 0, 6, 0) };
+            splitRow.Children.Add(_tbSplitCols);
+            splitRow.Children.Add(StyledButton("拆分当前格", "SecondaryBtnStyle", delegate
+            {
+                RunAction("拆分单元格", delegate
+                {
+                    int sr = Math.Max(1, Math.Min(10, (int)Math.Round(ParseD(_tbSplitRows.Text, 1))));
+                    int sc = Math.Max(1, Math.Min(10, (int)Math.Round(ParseD(_tbSplitCols.Text, 2))));
+                    _word.EditTableStructure("split", sr, sc, _trackToggle.IsChecked == true);
+                    SetStatus(string.Format("已将当前单元格拆分为 {0} 行 × {1} 列", sr, sc));
+                });
+            }));
+            tblEditor.Children.Add(splitRow);
+
+            // Row 4: Border presets
+            tblEditor.Children.Add(new TextBlock { Text = "边框样式（可不转三线表）：", FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 0, 0, 2) });
+            WrapPanel borderOps = new WrapPanel { Margin = new Thickness(0, 0, 0, 5) };
+            borderOps.Children.Add(ChipButton("全框线", delegate { RunTableBorder("grid", "全框线"); }));
+            borderOps.Children.Add(ChipButton("外粗内细", delegate { RunTableBorder("outer_bold", "外粗内细"); }));
+            borderOps.Children.Add(ChipButton("仅横线", delegate { RunTableBorder("horizontal", "仅横线"); }));
+            borderOps.Children.Add(ChipButton("无边框", delegate { RunTableBorder("none", "无边框"); }));
+            borderOps.Children.Add(ChipButton("转三线表", delegate
             {
                 RunAction("转三线表", delegate
                 {
@@ -1104,23 +1209,50 @@ namespace WordCraft
                     SetStatus("已将当前表格转为三线表（表头" + (hAlign == 0 ? "居左" : "居中") + "）");
                 });
             }));
-            tblAdd.Children.Add(tBtns);
+            tblEditor.Children.Add(borderOps);
 
-            // Quick Row Height strip right inside Table tab!
-            StackPanel qrh = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
-            qrh.Children.Add(new TextBlock { Text = "表头行高:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
-            _tbQuickHeaderH = new TextBox { Width = 42, Text = "0.85", Margin = new Thickness(3, 0, 6, 0) };
-            qrh.Children.Add(_tbQuickHeaderH);
-            qrh.Children.Add(new TextBlock { Text = "数据行高:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
-            _tbQuickDataH = new TextBox { Width = 42, Text = "0.65", Margin = new Thickness(3, 0, 6, 0) };
-            qrh.Children.Add(_tbQuickDataH);
-            qrh.Children.Add(StyledButton("应用行高", "SecondaryBtnStyle", delegate
+            // Row 5: Cell alignment (Shading section removed as requested)
+            StackPanel alignScopeRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 3) };
+            alignScopeRow.Children.Add(new TextBlock { Text = "对齐范围:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
+            _cbTblAlignScope = new ComboBox { Width = 88, Margin = new Thickness(4, 0, 6, 0) };
+            _cbTblAlignScope.Items.Add("整张表格");
+            _cbTblAlignScope.Items.Add("选中单元格");
+            _cbTblAlignScope.SelectedIndex = 0;
+            alignScopeRow.Children.Add(_cbTblAlignScope);
+            alignScopeRow.Children.Add(StyledButton("全表居中", "SecondaryBtnStyle", delegate
             {
-                ApplyTableRowHeights(ParseD(_tbQuickHeaderH.Text, 0.85), ParseD(_tbQuickDataH.Text, 0.65));
+                RunAction("全表居中", delegate
+                {
+                    _word.ApplyTableCellAlignment(1, 1, true, _trackToggle.IsChecked == true);
+                    SetStatus("已将整张表格设为水平+垂直居中");
+                });
             }));
-            tblAdd.Children.Add(qrh);
+            tblEditor.Children.Add(alignScopeRow);
 
-            StackPanel tblCapAlignRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
+            WrapPanel alignOps = new WrapPanel { Margin = new Thickness(0, 0, 0, 5) };
+            alignOps.Children.Add(ChipButton("左对齐", delegate { RunTableCellAlign(0, -1, "左对齐"); }));
+            alignOps.Children.Add(ChipButton("水平居中", delegate { RunTableCellAlign(1, -1, "水平居中"); }));
+            alignOps.Children.Add(ChipButton("右对齐", delegate { RunTableCellAlign(2, -1, "右对齐"); }));
+            alignOps.Children.Add(ChipButton("两端对齐", delegate { RunTableCellAlign(3, -1, "两端对齐"); }));
+            alignOps.Children.Add(ChipButton("顶对齐", delegate { RunTableCellAlign(-1, 0, "顶对齐"); }));
+            alignOps.Children.Add(ChipButton("垂直居中", delegate { RunTableCellAlign(-1, 1, "垂直居中"); }));
+            alignOps.Children.Add(ChipButton("底对齐", delegate { RunTableCellAlign(-1, 3, "底对齐"); }));
+            tblEditor.Children.Add(alignOps);
+
+            // Row 6: Layout & distribute
+            tblEditor.Children.Add(new TextBlock { Text = "分布与布局自适应：", FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 2, 0, 2) });
+            WrapPanel layoutOps = new WrapPanel { Margin = new Thickness(0, 0, 0, 5) };
+            layoutOps.Children.Add(ChipButton("均分列宽", delegate { RunTableLayout("distribute_cols", "已均分各列宽度"); }));
+            layoutOps.Children.Add(ChipButton("均分行高", delegate { RunTableLayout("distribute_rows", "已均分各行高度"); }));
+            layoutOps.Children.Add(ChipButton("适应窗口", delegate { RunTableLayout("autofit_window", "已设为根据窗口自动调整"); }));
+            layoutOps.Children.Add(ChipButton("适应内容", delegate { RunTableLayout("autofit_content", "已设为根据内容自动调整"); }));
+            layoutOps.Children.Add(ChipButton("跨页表头", delegate { RunTableLayout("repeat_header", "已开启跨页重复表头与防断行"); }));
+            layoutOps.Children.Add(ChipButton("整表居中", delegate { RunTableLayout("center_table", "已将整张表格居中对齐"); }));
+            layoutOps.Children.Add(ChipButton("清格缩进", delegate { RunTableLayout("clear_cell_indent", "已清除单元格内多余缩进"); }));
+            tblEditor.Children.Add(layoutOps);
+
+            // Row 7: Caption & header alignment
+            StackPanel tblCapAlignRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
             tblCapAlignRow.Children.Add(new TextBlock { Text = "表题对齐:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
             _cbTblCaptionAlign = MakeAlignCombo();
             tblCapAlignRow.Children.Add(_cbTblCaptionAlign);
@@ -1133,7 +1265,7 @@ namespace WordCraft
                     SetStatus("已将全文 " + n + " 条表题设为" + (align == 0 ? "居左" : "居中"));
                 });
             }));
-            tblAdd.Children.Add(tblCapAlignRow);
+            tblEditor.Children.Add(tblCapAlignRow);
 
             StackPanel tblHdrAlignRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
             tblHdrAlignRow.Children.Add(new TextBlock { Text = "表头行对齐:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
@@ -1148,93 +1280,206 @@ namespace WordCraft
                     SetStatus("已将当前表头行设为" + (align == 0 ? "居左" : "居中"));
                 });
             }));
-            tblAdd.Children.Add(tblHdrAlignRow);
+            tblEditor.Children.Add(tblHdrAlignRow);
+            tblTab.Children.Add(WrapCard(tblEditor));
 
-            _tablePoolPanel = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
-            tblAdd.Children.Add(_tablePoolPanel);
-            tblTab.Children.Add(WrapCard(tblAdd));
+            // Card 4 (MERGED SINGLE CARD): Table Column Widths + Row Heights
+            StackPanel tblSizeCard = new StackPanel();
+            _tableColsPanel = new StackPanel();
+            tblSizeCard.Children.Add(_tableColsPanel);
 
-            StackPanel tblScan = new StackPanel();
-            DockPanel tsh = new DockPanel();
-            Button btnST = StyledButton("扫描已有表", "SecondaryBtnStyle", delegate { RefreshDocumentObjectScans(); });
-            DockPanel.SetDock(btnST, Dock.Right);
-            tsh.Children.Add(btnST);
-            tsh.Children.Add(SectionTitle("文档已有表（插引用 / 定位）"));
-            tblScan.Children.Add(tsh);
-            _docTableListPanel = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
-            tblScan.Children.Add(_docTableListPanel);
-            tblTab.Children.Add(WrapCard(tblScan));
-
-            // Sub 3: Native Word Equations (OMath)
-            StackPanel eqTab = new StackPanel { Margin = new Thickness(0, 0, 2, 8) };
-            StackPanel eqAdd = new StackPanel();
-            eqAdd.Children.Add(SectionTitle("Word 原生公式编辑器（OMath）"));
-            eqAdd.Children.Add(new TextBlock
+            tblSizeCard.Children.Add(new Border
             {
-                Text = "直接调用 Word 原生公式对象；支持粘贴 LaTeX 或 Word 线性语法，也可插入空白框用 Word 顶部「公式」栏可视化编辑。",
-                FontSize = 10.5,
-                Foreground = MutedBrush,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 0, 0, 6)
+                Height = 1,
+                Background = CardBorderBrush,
+                Margin = new Thickness(0, 8, 0, 8)
             });
 
-            WrapPanel eqBlankRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
-            eqBlankRow.Children.Add(StyledButton("+ 空白编号公式 (打开公式栏)", "PrimaryBtnStyle", delegate
+            tblSizeCard.Children.Add(SectionTitle("表格行高精确调节（cm）"));
+            _nsHeaderRowH = AddNumericSlider(tblSizeCard, "表头行高 (cm)", 0.4, 2.5, 0.05, 0.85, delegate(double v) { });
+            _nsDataRowH = AddNumericSlider(tblSizeCard, "数据行高 (cm)", 0.4, 2.5, 0.05, 0.65, delegate(double v) { });
+            _chkExactRowH = new CheckBox { Content = "使用固定值（取消勾选为最小值，避免文字遮挡）", FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 2, 0, 5) };
+            tblSizeCard.Children.Add(_chkExactRowH);
+            WrapPanel thBtns = new WrapPanel();
+            thBtns.Children.Add(StyledButton("应用行高到当前表", "PrimaryBtnStyle", delegate
             {
-                RunAction("插入空白编号公式", delegate
-                {
-                    string lbl = _word.InsertNativeEquationAtCursor("", true, false, _trackToggle.IsChecked == true);
-                    RefreshEquationScans(false);
-                    SetStatus("已插入空白原生公式 " + lbl + "，可在 Word 顶部「公式」栏直接编辑");
-                });
+                ApplyTableRowHeights(_nsHeaderRowH.Slider.Value, _nsDataRowH.Slider.Value);
             }));
-            eqBlankRow.Children.Add(StyledButton("+ 空白行内公式", "SecondaryBtnStyle", delegate
-            {
-                RunAction("插入空白行内公式", delegate
-                {
-                    _word.InsertNativeEquationAtCursor("", false, true, _trackToggle.IsChecked == true);
-                    SetStatus("已插入空白行内公式，可在 Word 顶部「公式」栏直接编辑");
-                });
-            }));
-            eqAdd.Children.Add(eqBlankRow);
+            thBtns.Children.Add(ChipButton("紧凑 0.55", delegate { _nsHeaderRowH.SetSilent(0.70); _nsDataRowH.SetSilent(0.55); ApplyTableRowHeights(0.70, 0.55); }));
+            thBtns.Children.Add(ChipButton("标准 0.70", delegate { _nsHeaderRowH.SetSilent(0.85); _nsDataRowH.SetSilent(0.70); ApplyTableRowHeights(0.85, 0.70); }));
+            thBtns.Children.Add(ChipButton("宽松 0.90", delegate { _nsHeaderRowH.SetSilent(1.05); _nsDataRowH.SetSilent(0.90); ApplyTableRowHeights(1.05, 0.90); }));
+            tblSizeCard.Children.Add(thBtns);
+            tblTab.Children.Add(WrapCard(tblSizeCard));
 
-            eqAdd.Children.Add(new TextBlock { Text = "公式表达式（支持 LaTeX / Word 线性公式）：", FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 0, 0, 3) });
-            _tbEqExpr = new TextBox
+            // Sub 3: Standalone Click-to-Edit 2D Interactive Math Editor
+            StackPanel eqTab = new StackPanel { Margin = new Thickness(0, 0, 2, 8) };
+            StackPanel eqAdd = new StackPanel();
+            eqAdd.Children.Add(SectionTitle("可视化公式编辑器（点击任意方框直接输入）"));
+
+            _mathEditor = new InteractiveMathEditor { Margin = new Thickness(0, 2, 0, 4) };
+            _mathEditor.FormulaChanged += delegate { UpdateWordMathOutput(); };
+            _mathEditor.LoadPreset("quadratic");
+            _mathEditor.ClearHistory();
+            eqAdd.Children.Add(_mathEditor);
+            eqAdd.Children.Add(new TextBlock
             {
-                Height = 60,
-                AcceptsReturn = true,
+                Text = "提示：点击蓝框直接输入；点击符号或按两次 ⌫ 可选中并删除整块；支持 Ctrl+Z 撤回 / Ctrl+Y 重做",
+                FontSize = 9.5,
+                Foreground = MutedBrush,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 5)
+            });
+
+            // Navigation & editing bar (Focusable=false so clicking never steals focus from editor!)
+            UniformGrid eqNavRow = new UniformGrid { Columns = 8, Margin = new Thickness(0, 0, 0, 5) };
+            eqNavRow.Children.Add(MakeMathActionKey("←", "左移", delegate { _mathEditor.MoveLeft(); }));
+            eqNavRow.Children.Add(MakeMathActionKey("↑", "上移", delegate { _mathEditor.MoveUp(); }));
+            eqNavRow.Children.Add(MakeMathActionKey("↓", "下移", delegate { _mathEditor.MoveDown(); }));
+            eqNavRow.Children.Add(MakeMathActionKey("→", "右移/跳出", delegate { _mathEditor.MoveRight(); }));
+            Button btnExitOut = MakeMathActionKey("出框", "跳到当前分式/根号外侧右侧 (Tab)", delegate { _mathEditor.ExitToOuterRight(); });
+            btnExitOut.Foreground = AccentBrush;
+            btnExitOut.FontWeight = FontWeights.SemiBold;
+            eqNavRow.Children.Add(btnExitOut);
+            eqNavRow.Children.Add(MakeMathActionKey("↶撤回", "撤回上一步 (Ctrl+Z)", delegate { _mathEditor.Undo(); }));
+            eqNavRow.Children.Add(MakeMathActionKey("⌫", "删除 / 连按两次删整块", delegate { _mathEditor.Backspace(); }));
+            eqNavRow.Children.Add(MakeMathActionKey("AC", "清空公式 (可撤回)", delegate { _mathEditor.Clear(); }));
+            eqAdd.Children.Add(eqNavRow);
+
+            // Categorized keypad tabs
+            Border eqPadBar = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(2),
+                Margin = new Thickness(0, 0, 0, 4)
+            };
+            UniformGrid eqPadTabs = new UniformGrid { Columns = 4 };
+            string[] eqTabLabels = new string[] { "常用", "微积分", "希腊", "矩阵/范例" };
+            _eqPadBtns = new Button[4];
+            for (int i = 0; i < 4; i++)
+            {
+                int idx = i;
+                Button b = new Button { Content = eqTabLabels[i], Focusable = false, Margin = new Thickness(1), Padding = new Thickness(2, 3, 2, 3), FontSize = 10.5, Style = (Style)Resources["NavTabBtnStyle"] };
+                b.Click += delegate { SelectEqPadTab(idx); };
+                _eqPadBtns[i] = b;
+                eqPadTabs.Children.Add(b);
+            }
+            eqPadBar.Child = eqPadTabs;
+            eqAdd.Children.Add(eqPadBar);
+
+            // Keypad Page 0: 常用 (direct AST editing!)
+            UniformGrid padCommon = new UniformGrid { Columns = 4, Margin = new Thickness(0, 0, 0, 5) };
+            padCommon.Children.Add(MakeMathPadKey("□/□", delegate { _mathEditor.InsertFraction(false); }));
+            padCommon.Children.Add(MakeMathPadKey("x²", delegate { _mathEditor.InsertScript(true, false, "2"); }));
+            padCommon.Children.Add(MakeMathPadKey("x□", delegate { _mathEditor.InsertScript(true, false, null); }));
+            padCommon.Children.Add(MakeMathPadKey("x_□", delegate { _mathEditor.InsertScript(false, true, null); }));
+            padCommon.Children.Add(MakeMathPadKey("√□", delegate { _mathEditor.InsertSqrt(false); }));
+            padCommon.Children.Add(MakeMathPadKey("ⁿ√□", delegate { _mathEditor.InsertSqrt(true); }));
+            padCommon.Children.Add(MakeMathPadKey("(□)", delegate { _mathEditor.InsertDelim("(", ")"); }));
+            padCommon.Children.Add(MakeMathPadKey("|□|", delegate { _mathEditor.InsertDelim("|", "|"); }));
+            padCommon.Children.Add(MakeMathPadKey("∑", "求和", delegate { _mathEditor.InsertBigOp("\u2211", "\u2211", true, true, null, null); }));
+            padCommon.Children.Add(MakeMathPadKey("∫", "定积分", delegate { _mathEditor.InsertBigOp("\u222B", "\u222B", true, true, null, null); }));
+            padCommon.Children.Add(MakeMathPadKey("π", delegate { _mathEditor.InsertChar("\u03C0", "\u03C0", false, true); }));
+            padCommon.Children.Add(MakeMathPadKey("∞", delegate { _mathEditor.InsertChar("\u221E", "\u221E", false, false); }));
+            padCommon.Children.Add(MakeMathPadKey("+", delegate { _mathEditor.InsertChar("+", "+", true, false); }));
+            padCommon.Children.Add(MakeMathPadKey("−", delegate { _mathEditor.InsertChar("\u2212", "-", true, false); }));
+            padCommon.Children.Add(MakeMathPadKey("×", delegate { _mathEditor.InsertChar("\u00D7", "\u00D7", true, false); }));
+            padCommon.Children.Add(MakeMathPadKey("÷", delegate { _mathEditor.InsertChar("\u00F7", "\u00F7", true, false); }));
+            padCommon.Children.Add(MakeMathPadKey("=", delegate { _mathEditor.InsertChar("=", "=", true, false); }));
+            padCommon.Children.Add(MakeMathPadKey("±", delegate { _mathEditor.InsertChar("\u00B1", "\u00B1", true, false); }));
+            padCommon.Children.Add(MakeMathPadKey("≤", delegate { _mathEditor.InsertChar("\u2264", "\u2264", true, false); }));
+            padCommon.Children.Add(MakeMathPadKey("≥", delegate { _mathEditor.InsertChar("\u2265", "\u2265", true, false); }));
+            padCommon.Children.Add(MakeMathPadKey("≠", delegate { _mathEditor.InsertChar("\u2260", "\u2260", true, false); }));
+            padCommon.Children.Add(MakeMathPadKey("≈", delegate { _mathEditor.InsertChar("\u2248", "\u2248", true, false); }));
+            padCommon.Children.Add(MakeMathPadKey("·", delegate { _mathEditor.InsertChar("\u22C5", "\u22C5", true, false); }));
+            padCommon.Children.Add(MakeMathPadKey("→", delegate { _mathEditor.InsertChar("\u2192", "\u2192", true, false); }));
+
+            // Keypad Page 1: 微积分 / 函数（纯符号键面，悬停显示中文说明；无默认 0/∞）
+            UniformGrid padCalc = new UniformGrid { Columns = 4, Margin = new Thickness(0, 0, 0, 5) };
+            padCalc.Children.Add(MakeMathPadKey("∑_□^□", "求和", delegate { _mathEditor.InsertBigOp("\u2211", "\u2211", true, true, null, null); }));
+            padCalc.Children.Add(MakeMathPadKey("∏_□^□", "连乘", delegate { _mathEditor.InsertBigOp("\u220F", "\u220F", true, true, null, null); }));
+            padCalc.Children.Add(MakeMathPadKey("∫_□^□", "定积分（空白上下限）", delegate { _mathEditor.InsertBigOp("\u222B", "\u222B", true, true, null, null); }));
+            padCalc.Children.Add(MakeMathPadKey("∫", "不定积分", delegate { _mathEditor.InsertBigOp("\u222B", "\u222B", false, false, null, null); }));
+            padCalc.Children.Add(MakeMathPadKey("lim_□", "极限", delegate { _mathEditor.InsertBigOp("lim", "lim", true, false, null, null); }));
+            padCalc.Children.Add(MakeMathPadKey("∂", "偏导符号", delegate { _mathEditor.InsertChar("\u2202", "\u2202", false, false); }));
+            padCalc.Children.Add(MakeMathPadKey("∇", "梯度 / 算子", delegate { _mathEditor.InsertChar("\u2207", "\u2207", false, false); }));
+            padCalc.Children.Add(MakeMathPadKey("dx", "微分 dx", delegate { _mathEditor.InsertChar("dx", "dx", false, true); }));
+            padCalc.Children.Add(MakeMathPadKey("∬_□", "二重积分", delegate { _mathEditor.InsertBigOp("\u222C", "\u222C", true, false, null, null); }));
+            padCalc.Children.Add(MakeMathPadKey("∮_□", "曲线 / 环路积分", delegate { _mathEditor.InsertBigOp("\u222E", "\u222E", true, false, null, null); }));
+            padCalc.Children.Add(MakeMathPadKey("e^□", "自然指数", delegate { _mathEditor.InsertChar("e", "e", false, true); _mathEditor.InsertScript(true, false, null); }));
+            padCalc.Children.Add(MakeMathPadKey("ln", "自然对数", delegate { _mathEditor.InsertChar("ln", "ln", false, false); _mathEditor.InsertDelim("(", ")"); }));
+            padCalc.Children.Add(MakeMathPadKey("log", "对数", delegate { _mathEditor.InsertChar("log", "log", false, false); _mathEditor.InsertScript(false, true, null); }));
+            padCalc.Children.Add(MakeMathPadKey("sin", "正弦", delegate { _mathEditor.InsertChar("sin", "sin", false, false); _mathEditor.InsertDelim("(", ")"); }));
+            padCalc.Children.Add(MakeMathPadKey("cos", "余弦", delegate { _mathEditor.InsertChar("cos", "cos", false, false); _mathEditor.InsertDelim("(", ")"); }));
+            padCalc.Children.Add(MakeMathPadKey("tan", "正切", delegate { _mathEditor.InsertChar("tan", "tan", false, false); _mathEditor.InsertDelim("(", ")"); }));
+
+            // Keypad Page 2: 希腊 / 符号
+            UniformGrid padGreek = new UniformGrid { Columns = 6, Margin = new Thickness(0, 0, 0, 5) };
+            string[] greekGlyphs = new string[]
+            {
+                "\u03B1", "\u03B2", "\u03B3", "\u03B4", "\u03B5", "\u03B8",
+                "\u03BB", "\u03BC", "\u03BD", "\u03BE", "\u03C0", "\u03C1",
+                "\u03C3", "\u03C4", "\u03C6", "\u03C8", "\u03C9", "\u0394",
+                "\u03A3", "\u03A9", "\u03A6", "\u03A8", "\u2208", "\u2209",
+                "\u2282", "\u2286", "\u222A", "\u2229", "\u2200", "\u2203"
+            };
+            for (int i = 0; i < greekGlyphs.Length; i++)
+            {
+                string gl = greekGlyphs[i];
+                bool isOp = (i >= 22 && i <= 27);
+                bool isIt = (i < 17);
+                padGreek.Children.Add(MakeMathPadKey(gl, delegate { _mathEditor.InsertChar(gl, gl, isOp, isIt); }));
+            }
+
+            // Keypad Page 3: 矩阵 / 范例 (editable AST!)
+            UniformGrid padTemplates = new UniformGrid { Columns = 2, Margin = new Thickness(0, 0, 0, 5) };
+            padTemplates.Children.Add(MakeMathPadKey("2×2 矩阵", delegate { _mathEditor.LoadPreset("mat2"); }));
+            padTemplates.Children.Add(MakeMathPadKey("3×3 矩阵", delegate { _mathEditor.LoadPreset("mat3"); }));
+            padTemplates.Children.Add(MakeMathPadKey("方括号矩阵", delegate { _mathEditor.LoadPreset("bmat2"); }));
+            padTemplates.Children.Add(MakeMathPadKey("分段函数", delegate { _mathEditor.LoadPreset("cases"); }));
+            padTemplates.Children.Add(MakeMathPadKey("求根公式", delegate { _mathEditor.LoadPreset("quadratic"); }));
+            padTemplates.Children.Add(MakeMathPadKey("高斯积分", delegate { _mathEditor.LoadPreset("gaussian"); }));
+            padTemplates.Children.Add(MakeMathPadKey("正态分布", delegate { _mathEditor.LoadPreset("normal_dist"); }));
+            padTemplates.Children.Add(MakeMathPadKey("欧拉公式", delegate { _mathEditor.LoadPreset("euler"); }));
+
+            Grid eqPadHost = new Grid();
+            _eqPadViews = new UIElement[] { padCommon, padCalc, padGreek, padTemplates };
+            for (int i = 0; i < 4; i++) eqPadHost.Children.Add(_eqPadViews[i]);
+            eqAdd.Children.Add(eqPadHost);
+            SelectEqPadTab(0);
+
+            // Live Translated Word Format Display
+            DockPanel wmHeader = new DockPanel { Margin = new Thickness(0, 3, 0, 2) };
+            Button btnCopyWm = StyledButton("复制", "SecondaryBtnStyle", delegate
+            {
+                try { Clipboard.SetText(_tbWordMathOutput.Text ?? ""); SetStatus("已复制 Word 公式格式文本"); } catch { }
+            });
+            btnCopyWm.Padding = new Thickness(7, 1, 7, 1);
+            btnCopyWm.FontSize = 10;
+            btnCopyWm.Focusable = false;
+            DockPanel.SetDock(btnCopyWm, Dock.Right);
+            wmHeader.Children.Add(btnCopyWm);
+            wmHeader.Children.Add(new TextBlock { Text = "Word 公式格式（自动翻译，可直接插入）：", FontSize = 10, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
+            eqAdd.Children.Add(wmHeader);
+
+            _tbWordMathOutput = new TextBox
+            {
+                IsReadOnly = true,
+                Height = 40,
                 TextWrapping = TextWrapping.Wrap,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Text = @"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}",
-                ToolTip = "支持 LaTeX（如 \\frac{a}{b}, \\sum_{i=1}^n x_i）或 Word 线性公式",
-                Margin = new Thickness(0, 0, 0, 5)
+                Background = BgBrush,
+                FontFamily = new FontFamily("Cambria Math, Consolas, Microsoft YaHei UI"),
+                FontSize = 11.5,
+                Margin = new Thickness(0, 0, 0, 6)
             };
-            eqAdd.Children.Add(_tbEqExpr);
-
-            WrapPanel eqChips = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
-            KeyValuePair<string, string>[] eqSnippets = new KeyValuePair<string, string>[]
-            {
-                new KeyValuePair<string, string>("分数", @"\frac{a}{b}"),
-                new KeyValuePair<string, string>("根号", @"\sqrt{a^2 + b^2}"),
-                new KeyValuePair<string, string>("上下标", @"x_{i}^{2}"),
-                new KeyValuePair<string, string>("求和", @"\sum_{i=1}^{n} x_i"),
-                new KeyValuePair<string, string>("积分", @"\int_{0}^{\infty} e^{-x^2} dx"),
-                new KeyValuePair<string, string>("偏导", @"\frac{\partial f}{\partial x}"),
-                new KeyValuePair<string, string>("矩阵", @"\begin{pmatrix} a & b \\ c & d \end{pmatrix}"),
-                new KeyValuePair<string, string>("希腊", @"\alpha + \beta = \gamma")
-            };
-            for (int i = 0; i < eqSnippets.Length; i++)
-            {
-                string snip = eqSnippets[i].Value;
-                eqChips.Children.Add(ChipButton(eqSnippets[i].Key, delegate { InsertEqSnippet(snip); }));
-            }
-            eqChips.Children.Add(ChipButton("清空", delegate { _tbEqExpr.Text = ""; _tbEqExpr.Focus(); }));
-            eqAdd.Children.Add(eqChips);
+            eqAdd.Children.Add(_tbWordMathOutput);
+            UpdateWordMathOutput();
 
             WrapPanel eqInsertRow = new WrapPanel();
             eqInsertRow.Children.Add(StyledButton("插入居中编号公式", "PrimaryBtnStyle", delegate
             {
-                string expr = _tbEqExpr.Text.Trim();
+                string expr = _mathEditor.ToWordLinear();
                 RunAction("插入居中编号公式", delegate
                 {
                     string lbl = _word.InsertNativeEquationAtCursor(expr, true, false, _trackToggle.IsChecked == true);
@@ -1244,7 +1489,7 @@ namespace WordCraft
             }));
             eqInsertRow.Children.Add(StyledButton("插入行内公式", "SecondaryBtnStyle", delegate
             {
-                string expr = _tbEqExpr.Text.Trim();
+                string expr = _mathEditor.ToWordLinear();
                 RunAction("插入行内公式", delegate
                 {
                     _word.InsertNativeEquationAtCursor(expr, false, true, _trackToggle.IsChecked == true);
@@ -1252,7 +1497,13 @@ namespace WordCraft
                     SetStatus("已插入行内 Word 原生公式");
                 });
             }));
-            eqInsertRow.Children.Add(StyledButton("重排公式编号", "SecondaryBtnStyle", delegate
+            eqAdd.Children.Add(eqInsertRow);
+            eqTab.Children.Add(WrapCard(eqAdd));
+
+            StackPanel eqScan = new StackPanel();
+            DockPanel esh = new DockPanel();
+            StackPanel eqHeaderBtns = new StackPanel { Orientation = Orientation.Horizontal };
+            Button btnRenEq = StyledButton("重排公式编号", "SecondaryBtnStyle", delegate
             {
                 RunAction("重排公式编号", delegate
                 {
@@ -1260,15 +1511,12 @@ namespace WordCraft
                     RefreshEquationScans(false);
                     SetStatus("已重排 " + n + " 个公式编号并更新全部交叉引用");
                 });
-            }));
-            eqAdd.Children.Add(eqInsertRow);
-            eqTab.Children.Add(WrapCard(eqAdd));
-
-            StackPanel eqScan = new StackPanel();
-            DockPanel esh = new DockPanel();
-            Button btnSE = StyledButton("扫描已有公式", "SecondaryBtnStyle", delegate { RefreshEquationScans(true); });
-            DockPanel.SetDock(btnSE, Dock.Right);
-            esh.Children.Add(btnSE);
+            });
+            btnRenEq.Margin = new Thickness(0, 0, 4, 0);
+            eqHeaderBtns.Children.Add(btnRenEq);
+            eqHeaderBtns.Children.Add(StyledButton("扫描已有公式", "SecondaryBtnStyle", delegate { RefreshEquationScans(true); }));
+            DockPanel.SetDock(eqHeaderBtns, Dock.Right);
+            esh.Children.Add(eqHeaderBtns);
             esh.Children.Add(SectionTitle("文档已有公式（插交叉引用 / 定位）"));
             eqScan.Children.Add(esh);
 
@@ -1696,45 +1944,155 @@ namespace WordCraft
                 int idx = i;
                 TableAssetItem item = _tables[i];
                 Border card = new Border { Background = BgBrush, BorderBrush = CardBorderBrush, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(7), Padding = new Thickness(7), Margin = new Thickness(0, 0, 0, 5) };
-                DockPanel row = new DockPanel();
+                StackPanel stack = new StackPanel();
+                DockPanel headerRow = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
                 Button del = StyledButton("删", "SecondaryBtnStyle", delegate { _tables.RemoveAt(idx); RefreshTablePoolUi(); });
+                del.Padding = new Thickness(6, 1, 6, 1);
                 DockPanel.SetDock(del, Dock.Right);
-                row.Children.Add(del);
-                Button ins = StyledButton("此处插三线表", "PrimaryBtnStyle", delegate
+                headerRow.Children.Add(del);
+                headerRow.Children.Add(new TextBlock { Text = item.Caption + " (" + item.Headers.Length + "列×" + (item.Rows.Count + 1) + "行)", VerticalAlignment = VerticalAlignment.Center, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });
+                stack.Children.Add(headerRow);
+
+                WrapPanel btnRow = new WrapPanel();
+                Button insStd = StyledButton("插普通表", "SecondaryBtnStyle", delegate
+                {
+                    RunAction("插入普通表格", delegate
+                    {
+                        int cAlign = GetAlignFromCombo(_cbTblCaptionAlign);
+                        int hAlign = GetAlignFromCombo(_cbTblHeaderAlign);
+                        string bp = GetSelectedBorderPresetKey();
+                        _word.InsertStandardTableAtCursor(item.Caption, item.Headers, item.Rows, bp, cAlign, hAlign, _trackToggle.IsChecked == true);
+                        RefreshDocumentObjectScansSilent();
+                        SetStatus("已插入普通表格「" + item.Caption + "」（" + Convert.ToString(_cbTblBorderPreset.SelectedItem) + "）");
+                    });
+                });
+                insStd.Margin = new Thickness(0, 0, 4, 0);
+                btnRow.Children.Add(insStd);
+                Button ins = StyledButton("插三线表", "PrimaryBtnStyle", delegate
                 {
                     RunAction("插入三线表", delegate
                     {
                         int cAlign = GetAlignFromCombo(_cbTblCaptionAlign);
                         int hAlign = GetAlignFromCombo(_cbTblHeaderAlign);
                         _word.InsertThreeLineTableAtCursor(item.Caption, item.Headers, item.Rows, cAlign, hAlign, _trackToggle.IsChecked == true);
+                        RefreshDocumentObjectScansSilent();
                         SetStatus("已插入三线表「" + item.Caption + "」（表题" + (cAlign == 0 ? "居左" : "居中") + "/表头" + (hAlign == 0 ? "居左" : "居中") + "）");
                     });
                 });
-                ins.Margin = new Thickness(0, 0, 4, 0);
-                DockPanel.SetDock(ins, Dock.Right);
-                row.Children.Add(ins);
-                row.Children.Add(new TextBlock { Text = item.Caption + " (" + item.Headers.Length + "列×" + (item.Rows.Count + 1) + "行)", VerticalAlignment = VerticalAlignment.Center, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });
-                card.Child = row;
+                btnRow.Children.Add(ins);
+                stack.Children.Add(btnRow);
+                card.Child = stack;
                 _tablePoolPanel.Children.Add(card);
             }
         }
 
+        private string GetSelectedBorderPresetKey()
+        {
+            if (_cbTblBorderPreset == null) return "grid";
+            if (_cbTblBorderPreset.SelectedIndex == 1) return "outer_bold";
+            if (_cbTblBorderPreset.SelectedIndex == 2) return "horizontal";
+            if (_cbTblBorderPreset.SelectedIndex == 3) return "none";
+            return "grid";
+        }
+
+        private void RunTableBorder(string preset, string label)
+        {
+            RunAction("设置表格边框", delegate
+            {
+                _word.ApplyTableBorderPreset(preset, _trackToggle.IsChecked == true);
+                SetStatus("已将当前表格设为「" + label + "」");
+            });
+        }
+
+        private void RunTableCellAlign(int horiz, int vert, string label)
+        {
+            RunAction("设置单元格对齐", delegate
+            {
+                bool whole = _cbTblAlignScope == null || _cbTblAlignScope.SelectedIndex == 0;
+                _word.ApplyTableCellAlignment(horiz, vert, whole, _trackToggle.IsChecked == true);
+                SetStatus("已将" + (whole ? "整张表格" : "选中单元格") + "设为" + label);
+            });
+        }
+
+        private void RunTableLayout(string action, string okMsg)
+        {
+            RunAction("调整表格布局", delegate
+            {
+                _word.ApplyTableLayoutAction(action, _trackToggle.IsChecked == true);
+                SetStatus(okMsg);
+            });
+        }
+
+        private void RunTableStruct(string op, string okMsg)
+        {
+            RunAction("编辑表格结构", delegate
+            {
+                _word.EditTableStructure(op, 1, 2, _trackToggle.IsChecked == true);
+                SetStatus(okMsg);
+            });
+        }
+
+        private void LoadTableRulerSilent()
+        {
+            try
+            {
+                RulerState rs = _word.GetRulerState();
+                _updatingUi = true;
+                if (_nsHeaderRowH != null) _nsHeaderRowH.SetSilent(rs.TableHeaderRowHeightCm);
+                if (_nsDataRowH != null) _nsDataRowH.SetSilent(rs.TableDataRowHeightCm);
+                _updatingUi = false;
+                BuildTableColsRulerUi(rs.TableColPercents);
+            }
+            catch { _updatingUi = false; }
+        }
+
+        private void RefreshDocumentObjectScansSilent()
+        {
+            try { RefreshDocumentObjectScansCore(false); } catch { }
+        }
+
         private void RefreshDocumentObjectScans()
         {
-            RunAction("扫描图表", delegate
+            RunAction("扫描图表", delegate { RefreshDocumentObjectScansCore(true); });
+        }
+
+        private void RefreshDocumentObjectScansCore(bool announce)
+        {
+            List<DocumentObjectItem> all = _word.ScanDocumentFiguresAndTables();
+            _docFigListPanel.Children.Clear();
+            _docTableListPanel.Children.Clear();
+            int figs = 0; int tbls = 0; int uncapTbls = 0;
+            foreach (DocumentObjectItem obj in all)
             {
-                List<DocumentObjectItem> all = _word.ScanDocumentFiguresAndTables();
-                _docFigListPanel.Children.Clear();
-                _docTableListPanel.Children.Clear();
-                int figs = 0; int tbls = 0;
-                foreach (DocumentObjectItem obj in all)
+                DocumentObjectItem cur = obj;
+                DockPanel row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+                Button jBtn = StyledButton("定位", "SecondaryBtnStyle", delegate { _word.JumpToRangeStart(cur.RangeStart); });
+                jBtn.Padding = new Thickness(6, 1, 6, 1);
+                DockPanel.SetDock(jBtn, Dock.Right);
+                row.Children.Add(jBtn);
+
+                if (cur.Kind == "table_nocap")
                 {
-                    DocumentObjectItem cur = obj;
-                    DockPanel row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
-                    Button jBtn = StyledButton("定位", "SecondaryBtnStyle", delegate { _word.JumpToRangeStart(cur.RangeStart); });
-                    jBtn.Padding = new Thickness(6, 1, 6, 1);
-                    DockPanel.SetDock(jBtn, Dock.Right);
-                    row.Children.Add(jBtn);
+                    Button addCapBtn = StyledButton("补表题并引用", "PrimaryBtnStyle", delegate
+                    {
+                        RunAction("补表题并引用", delegate
+                        {
+                            int cAlign = GetAlignFromCombo(_cbTblCaptionAlign);
+                            string lbl = _word.AddCaptionAndCrossRefForTable(cur.RangeStart, cAlign, _trackToggle.IsChecked == true);
+                            RefreshDocumentObjectScansSilent();
+                            SetStatus("已补加「" + lbl + "」并插入可跳转交叉引用（Ctrl+点击跳转）");
+                        });
+                    });
+                    addCapBtn.Padding = new Thickness(6, 1, 6, 1);
+                    addCapBtn.Margin = new Thickness(0, 0, 3, 0);
+                    DockPanel.SetDock(addCapBtn, Dock.Right);
+                    row.Children.Add(addCapBtn);
+                    row.Children.Add(new TextBlock { Text = cur.FullText, FontSize = 11, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+                    _docTableListPanel.Children.Add(row);
+                    uncapTbls++;
+                }
+                else
+                {
                     Button rBtn = StyledButton("插引用", "PrimaryBtnStyle", delegate
                     {
                         RunAction("插引用", delegate
@@ -1751,25 +2109,64 @@ namespace WordCraft
                     if (cur.Kind == "figure") { _docFigListPanel.Children.Add(row); figs++; }
                     else { _docTableListPanel.Children.Add(row); tbls++; }
                 }
-                if (figs == 0) _docFigListPanel.Children.Add(new TextBlock { Text = "未扫描到图题。", FontSize = 11, Foreground = MutedBrush });
-                if (tbls == 0) _docTableListPanel.Children.Add(new TextBlock { Text = "未扫描到表题。", FontSize = 11, Foreground = MutedBrush });
-                SetStatus("扫描完成：" + figs + " 张图、" + tbls + " 张表");
-            });
+            }
+            if (figs == 0) _docFigListPanel.Children.Add(new TextBlock { Text = "未扫描到图题。", FontSize = 11, Foreground = MutedBrush });
+            if (tbls == 0 && uncapTbls == 0) _docTableListPanel.Children.Add(new TextBlock { Text = "未扫描到表格。", FontSize = 11, Foreground = MutedBrush });
+            if (announce) SetStatus("扫描完成：" + figs + " 张图、" + tbls + " 张有题表" + (uncapTbls > 0 ? ("、" + uncapTbls + " 张未加表题表") : ""));
         }
 
-        private void InsertEqSnippet(string snippet)
+        private Button MakeMathActionKey(string text, string tip, RoutedEventHandler onClick)
         {
-            if (_tbEqExpr == null) return;
-            int start = _tbEqExpr.SelectionStart;
-            int len = _tbEqExpr.SelectionLength;
-            string current = _tbEqExpr.Text ?? "";
-            if (start < 0) start = current.Length;
-            if (start > current.Length) start = current.Length;
-            if (start + len > current.Length) len = current.Length - start;
-            _tbEqExpr.Text = current.Substring(0, start) + snippet + current.Substring(start + len);
-            _tbEqExpr.SelectionStart = start + snippet.Length;
-            _tbEqExpr.SelectionLength = 0;
-            _tbEqExpr.Focus();
+            Button b = new Button
+            {
+                Content = text,
+                ToolTip = tip,
+                Focusable = false,
+                Margin = new Thickness(1.5, 0, 1.5, 0),
+                Padding = new Thickness(2, 5, 2, 5),
+                FontSize = 10.5,
+                Style = (Style)Resources["SecondaryBtnStyle"]
+            };
+            b.Click += onClick;
+            return b;
+        }
+
+        private Button MakeMathPadKey(string label, RoutedEventHandler onClick)
+        {
+            return MakeMathPadKey(label, null, onClick);
+        }
+
+        private Button MakeMathPadKey(string label, string toolTip, RoutedEventHandler onClick)
+        {
+            Button b = new Button
+            {
+                Content = label,
+                ToolTip = string.IsNullOrEmpty(toolTip) ? null : toolTip,
+                Focusable = false,
+                Margin = new Thickness(1.5),
+                Padding = new Thickness(2, 6, 2, 6),
+                FontSize = 12,
+                FontFamily = new FontFamily("Cambria Math, Microsoft YaHei UI"),
+                Style = (Style)Resources["SecondaryBtnStyle"]
+            };
+            b.Click += onClick;
+            return b;
+        }
+
+        private void SelectEqPadTab(int index)
+        {
+            if (_eqPadBtns == null || _eqPadViews == null) return;
+            for (int i = 0; i < _eqPadBtns.Length; i++)
+            {
+                _eqPadBtns[i].Style = (Style)Resources[i == index ? "NavTabBtnActiveStyle" : "NavTabBtnStyle"];
+                _eqPadViews[i].Visibility = (i == index) ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+
+        private void UpdateWordMathOutput()
+        {
+            if (_tbWordMathOutput == null || _mathEditor == null) return;
+            _tbWordMathOutput.Text = _mathEditor.ToWordLinear();
         }
 
         private void RefreshEquationScans(bool announce)

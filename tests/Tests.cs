@@ -224,6 +224,193 @@ class Program
             AssertEqual("Latex strip $$", "E=mc^2", ChineseTypography.LatexToWordMathLinear(@"$$E=mc^2$$"));
             AssertEqual("Latex plain preserve", "E=mc^2", ChineseTypography.LatexToWordMathLinear("E=mc^2"));
             AssertEqual("Latex nth root", "\u221A(3&x+1)", ChineseTypography.LatexToWordMathLinear(@"\sqrt[3]{x+1}"));
+            AssertEqual("Latex strip placeholder", "(a)/()", ChineseTypography.LatexToWordMathLinear(@"\frac{a}{\u25A1}".Replace(@"\u25A1", "\u25A1")));
+            AssertEqual("Latex cases", "{\u25A0(x^2&x \u2265 0@-x&x < 0)", ChineseTypography.LatexToWordMathLinear(@"\begin{cases} x^2 & x \geq 0 \\ -x & x < 0 \end{cases}"));
+
+            // 14. MathPreviewRenderer STA WPF rendering smoke tests
+            Exception mathUiErr = null;
+            bool mathAllOk = true;
+            System.Threading.Thread mathSta = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    string[] samples = new string[]
+                    {
+                        "",
+                        @"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}",
+                        @"\sqrt[3]{x_{i}^{2} + 1}",
+                        @"\sum_{i=1}^{n} x_i + \int_{0}^{\infty} e^{-x^2} \, dx",
+                        @"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
+                        @"f(x) = \begin{cases} x^2 & x \geq 0 \\ -x & x < 0 \end{cases}",
+                        @"\frac{" + "\u25A1" + "}{" + "\u25A1" + "}",
+                        @"\frac{a+b" // malformed partial input while typing
+                    };
+                    for (int i = 0; i < samples.Length; i++)
+                    {
+                        System.Windows.UIElement el = MathPreviewRenderer.RenderPreview(samples[i], 20.0, 6);
+                        if (el == null) mathAllOk = false;
+                        else el.Measure(new System.Windows.Size(400, 200));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    mathUiErr = ex;
+                }
+            });
+            mathSta.SetApartmentState(System.Threading.ApartmentState.STA);
+            mathSta.Start();
+            mathSta.Join();
+            if (mathUiErr != null) throw mathUiErr;
+            AssertTrue("MathPreviewRenderer renders all 8 samples safely", mathAllOk);
+
+            // 15. InteractiveMathEditor AST & fraction-exit tests (fixes typing '=' outside fraction!)
+            Exception edErr = null;
+            string fracEqRes = "";
+            string fracEmptyExitRes = "";
+            string sqPlusRes = "";
+            string sqrtPlusRes = "";
+            string quadPresetRes = "";
+            string defIntRes = "";
+            string indefIntRes = "";
+            System.Threading.Thread edSta = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    InteractiveMathEditor ed = new InteractiveMathEditor();
+                    ed.Clear();
+                    ed.InsertFraction(false);
+                    ed.InsertChar("a", "a", false, true);
+                    ed.MoveDown();
+                    ed.InsertChar("b", "b", false, true);
+                    ed.MoveRight();
+                    ed.InsertChar("=", "=", true, false);
+                    ed.InsertChar("c", "c", false, true);
+                    fracEqRes = ed.ToWordLinear();
+
+                    ed.Clear();
+                    ed.InsertFraction(false);
+                    ed.ExitToOuterRight();
+                    ed.InsertChar("=", "=", true, false);
+                    ed.InsertChar("1", "1", false, false);
+                    fracEmptyExitRes = ed.ToWordLinear();
+
+                    ed.Clear();
+                    ed.InsertChar("x", "x", false, true);
+                    ed.InsertScript(true, false, "2");
+                    ed.InsertChar("+", "+", true, false);
+                    ed.InsertChar("1", "1", false, false);
+                    sqPlusRes = ed.ToWordLinear();
+
+                    ed.Clear();
+                    ed.InsertSqrt(false);
+                    ed.InsertChar("2", "2", false, false);
+                    ed.MoveRight();
+                    ed.InsertChar("+", "+", true, false);
+                    ed.InsertChar("1", "1", false, false);
+                    sqrtPlusRes = ed.ToWordLinear();
+
+                    ed.Clear();
+                    ed.InsertBigOp("\u222B", "\u222B", true, true, null, null);
+                    ed.InsertChar("a", "a", false, true);
+                    ed.MoveUp();
+                    ed.InsertChar("b", "b", false, true);
+                    ed.MoveRight();
+                    ed.InsertChar("x", "x", false, true);
+                    defIntRes = ed.ToWordLinear();
+
+                    ed.Clear();
+                    ed.InsertBigOp("\u222B", "\u222B", false, false, null, null);
+                    ed.InsertChar("x", "x", false, true);
+                    indefIntRes = ed.ToWordLinear();
+
+                    ed.LoadPreset("quadratic");
+                    quadPresetRes = ed.ToWordLinear();
+                }
+                catch (Exception ex)
+                {
+                    edErr = ex;
+                }
+            });
+            edSta.SetApartmentState(System.Threading.ApartmentState.STA);
+            edSta.Start();
+            edSta.Join();
+            if (edErr != null) throw edErr;
+            AssertEqual("InteractiveMathEditor frac + '=' outside", "(a)/(b) = c", fracEqRes);
+            AssertEqual("InteractiveMathEditor empty frac ExitToOuterRight + '='", "()/() = 1", fracEmptyExitRes);
+            AssertEqual("InteractiveMathEditor x² + 1", "x^(2) + 1", sqPlusRes);
+            AssertEqual("InteractiveMathEditor sqrt(2) + 1", "\u221A(2) + 1", sqrtPlusRes);
+            AssertEqual("InteractiveMathEditor definite integral empty limits", "\u222B_(a)^(b) x", defIntRes);
+            AssertEqual("InteractiveMathEditor indefinite integral no limits", "\u222B x", indefIntRes);
+            AssertTrue("InteractiveMathEditor quadratic preset valid", quadPresetRes.Contains("\u00B1") && quadPresetRes.Contains("\u221A("));
+
+            // 16. Whole-block deletion (Image 1 & 2 bugs) + Undo/Redo
+            Exception edBugErr = null;
+            bool orphanDeleted = false;
+            bool nestedIntDeleted = false;
+            string undoAfterClear = "";
+            string undoOneMore = "";
+            string redoBack = "";
+            System.Threading.Thread edBugSta = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    InteractiveMathEditor ed = new InteractiveMathEditor();
+                    // Scenario 1: e^(-x^2) -> move into Base, delete 'e' -> orphaned [□]^(-x^(2)) -> 2x Backspace deletes whole block!
+                    ed.Clear();
+                    ed.InsertChar("e", "e", false, true);
+                    ed.InsertScript(true, false, null);
+                    ed.InsertChar("\u2212", "-", true, false);
+                    ed.InsertChar("x", "x", false, true);
+                    ed.InsertScript(true, false, null);
+                    ed.InsertChar("2", "2", false, false);
+                    ed.MoveLeft(); // e^(-x^(|2))
+                    ed.MoveLeft(); // e^(-|x^(2))
+                    ed.MoveLeft(); // e^(|-x^(2))
+                    ed.MoveLeft(); // |e^(-x^(2))
+                    ed.MoveRight(); // enters Base -> |e
+                    ed.MoveRight(); // e|
+                    ed.Backspace(); // deletes 'e' -> [□]^(-x^(2)) with cursor at Base index 0
+                    ed.Backspace(); // highlights whole orphaned [□]^(-x^(2)) block
+                    ed.Backspace(); // deletes whole block completely!
+                    orphanDeleted = ed.IsEmpty;
+
+                    // Scenario 2: definite integral with indefinite integral inside Lower limit
+                    ed.Clear();
+                    ed.InsertBigOp("\u222B", "\u222B", true, true, null, null);
+                    ed.InsertBigOp("\u222B", "\u222B", false, false, null, null);
+                    ed.Backspace(); // deletes inner indefinite ∫ immediately!
+                    ed.Backspace(); // highlights outer ∫_□^□
+                    ed.Backspace(); // deletes outer ∫_□^□ completely!
+                    nestedIntDeleted = ed.IsEmpty;
+
+                    // Scenario 3: Undo & Redo
+                    ed.Clear();
+                    ed.ClearHistory();
+                    ed.InsertChar("x", "x", false, true);
+                    ed.InsertChar("=", "=", true, false);
+                    ed.InsertChar("1", "1", false, false);
+                    ed.Clear();
+                    ed.Undo();
+                    undoAfterClear = ed.ToWordLinear();
+                    ed.Undo();
+                    undoOneMore = ed.ToWordLinear();
+                    ed.Redo();
+                    redoBack = ed.ToWordLinear();
+                }
+                catch (Exception ex)
+                {
+                    edBugErr = ex;
+                }
+            });
+            edBugSta.SetApartmentState(System.Threading.ApartmentState.STA);
+            edBugSta.Start();
+            edBugSta.Join();
+            if (edBugErr != null) throw edBugErr;
+            AssertTrue("Orphaned [□]^(-x^2) whole-block deletion", orphanDeleted);
+            AssertTrue("Nested ∫ inside lower limit deletion", nestedIntDeleted);
+            AssertEqual("Undo after Clear restores formula", "x = 1", undoAfterClear);
+            AssertEqual("Undo one more step", "x =", undoOneMore);
+            AssertEqual("Redo restores character", "x = 1", redoBack);
 
             Console.WriteLine("ALL TESTS PASSED");
             return 0;
