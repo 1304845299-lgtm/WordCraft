@@ -269,11 +269,13 @@ namespace WordCraft
 
     public class DocumentObjectItem
     {
-        public string Kind { get; set; } // "figure" or "table"
-        public string Label { get; set; } // "图 1" / "表 1"
+        public string Kind { get; set; } // "figure", "table", or "equation"
+        public string Label { get; set; } // "图 1" / "表 1" / "(1)"
         public string FullText { get; set; }
         public int ParagraphIndex { get; set; }
         public int RangeStart { get; set; }
+        public int LabelStart { get; set; }
+        public int LabelEnd { get; set; }
 
         public DocumentObjectItem()
         {
@@ -282,6 +284,8 @@ namespace WordCraft
             FullText = "";
             ParagraphIndex = 1;
             RangeStart = 0;
+            LabelStart = -1;
+            LabelEnd = -1;
         }
     }
 

@@ -213,6 +213,18 @@ class Program
             AssertTrue("ThemeResources has ComboBoxItem style", hasComboItemStyle);
             AssertTrue("GetInstalledSystemFonts count > 10 (" + sysFontCount + ")", sysFontCount > 10 && hasCommonFont);
 
+            // 13. LaTeX -> Word UnicodeMath linear converter
+            AssertEqual("Latex frac basic", "(a)/(b)", ChineseTypography.LatexToWordMathLinear(@"\frac{a}{b}"));
+            string quad = ChineseTypography.LatexToWordMathLinear(@"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}");
+            AssertTrue("Latex quadratic contains pm, sqrt, /(2a)", quad.Contains("\u00B1") && quad.Contains("\u221A(b^2 - 4ac)") && quad.EndsWith("/(2a)"));
+            AssertEqual("Latex sum", "\u2211_(i=1)^(n) x_i", ChineseTypography.LatexToWordMathLinear(@"\sum_{i=1}^{n} x_i"));
+            AssertEqual("Latex int", "\u222B_(0)^(\u221E) e^(-x^2) dx", ChineseTypography.LatexToWordMathLinear(@"\int_{0}^{\infty} e^{-x^2} dx"));
+            AssertEqual("Latex greek & rel", "\u03B1 + \u03B2 \u2264 \u03B3 \u2260 0", ChineseTypography.LatexToWordMathLinear(@"\alpha + \beta \leq \gamma \neq 0"));
+            AssertEqual("Latex matrix", "(\u25A0(a&b@c&d))", ChineseTypography.LatexToWordMathLinear(@"\begin{pmatrix} a & b \\ c & d \end{pmatrix}"));
+            AssertEqual("Latex strip $$", "E=mc^2", ChineseTypography.LatexToWordMathLinear(@"$$E=mc^2$$"));
+            AssertEqual("Latex plain preserve", "E=mc^2", ChineseTypography.LatexToWordMathLinear("E=mc^2"));
+            AssertEqual("Latex nth root", "\u221A(3&x+1)", ChineseTypography.LatexToWordMathLinear(@"\sqrt[3]{x+1}"));
+
             Console.WriteLine("ALL TESTS PASSED");
             return 0;
         }

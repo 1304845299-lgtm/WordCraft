@@ -119,6 +119,9 @@ namespace WordCraft
         private ComboBox _cbTblHeaderAlign;
         private StackPanel _tablePoolPanel;
         private StackPanel _docTableListPanel;
+        private TextBox _tbEqExpr;
+        private ComboBox _cbEqRefFormat;
+        private StackPanel _docEqListPanel;
 
         // Modern palette
         private static readonly Brush BgBrush = new SolidColorBrush(Color.FromRgb(241, 245, 249));
@@ -288,14 +291,14 @@ namespace WordCraft
             StackPanel titleStack = new StackPanel();
             titleStack.Children.Add(new TextBlock
             {
-                Text = "WordCraft 智排工作台 v1.0.1",
+                Text = "WordCraft 智排工作台 v1.0.2",
                 FontSize = 14,
                 FontWeight = FontWeights.Bold,
                 Foreground = Brushes.White
             });
             titleStack.Children.Add(new TextBlock
             {
-                Text = "①模板 → ②标题导航 → ③图表文献 → ④精修 → ⑤段落设置 → ⑥收尾",
+                Text = "①模板 → ②标题导航 → ③图表公式 → ④精修 → ⑤段落设置 → ⑥收尾",
                 FontSize = 9.0,
                 Foreground = new SolidColorBrush(Color.FromRgb(191, 219, 254)),
                 Margin = new Thickness(0, 1, 0, 0)
@@ -389,7 +392,7 @@ namespace WordCraft
                 Margin = new Thickness(8, 6, 8, 2)
             };
             UniformGrid grid = new UniformGrid { Columns = 3, Rows = 2 };
-            string[] labels = new string[] { "① 模板规范", "② 标题导航", "③ 图表文献", "④ 精修格式", "⑤ 段落设置", "⑥ 收尾导出" };
+            string[] labels = new string[] { "① 模板规范", "② 标题导航", "③ 图表公式", "④ 精修格式", "⑤ 段落设置", "⑥ 收尾导出" };
             _navBtns = new Button[labels.Length];
             for (int i = 0; i < labels.Length; i++)
             {
@@ -438,6 +441,10 @@ namespace WordCraft
             {
                 _assetSubBtns[i].Style = (Style)Resources[i == index ? "NavTabBtnActiveStyle" : "NavTabBtnStyle"];
                 _assetSubViews[i].Visibility = (i == index) ? Visibility.Visible : Visibility.Collapsed;
+            }
+            if (index == 3 && _docEqListPanel != null)
+            {
+                RefreshEquationScans(false);
             }
         }
 
@@ -941,10 +948,10 @@ namespace WordCraft
                 Padding = new Thickness(2),
                 Margin = new Thickness(0, 0, 0, 6)
             };
-            UniformGrid sg = new UniformGrid { Columns = 3 };
-            string[] subLabels = new string[] { "参考文献", "图片池", "表格 / 三线表" };
-            _assetSubBtns = new Button[3];
-            for (int i = 0; i < 3; i++)
+            UniformGrid sg = new UniformGrid { Columns = 2, Rows = 2 };
+            string[] subLabels = new string[] { "参考文献", "图片池", "表格 / 三线表", "原生公式" };
+            _assetSubBtns = new Button[4];
+            for (int i = 0; i < 4; i++)
             {
                 int idx = i;
                 Button b = new Button { Content = subLabels[i], Margin = new Thickness(1), Style = (Style)Resources["NavTabBtnStyle"] };
@@ -1158,9 +1165,129 @@ namespace WordCraft
             tblScan.Children.Add(_docTableListPanel);
             tblTab.Children.Add(WrapCard(tblScan));
 
+            // Sub 3: Native Word Equations (OMath)
+            StackPanel eqTab = new StackPanel { Margin = new Thickness(0, 0, 2, 8) };
+            StackPanel eqAdd = new StackPanel();
+            eqAdd.Children.Add(SectionTitle("Word 原生公式编辑器（OMath）"));
+            eqAdd.Children.Add(new TextBlock
+            {
+                Text = "直接调用 Word 原生公式对象；支持粘贴 LaTeX 或 Word 线性语法，也可插入空白框用 Word 顶部「公式」栏可视化编辑。",
+                FontSize = 10.5,
+                Foreground = MutedBrush,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+
+            WrapPanel eqBlankRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            eqBlankRow.Children.Add(StyledButton("+ 空白编号公式 (打开公式栏)", "PrimaryBtnStyle", delegate
+            {
+                RunAction("插入空白编号公式", delegate
+                {
+                    string lbl = _word.InsertNativeEquationAtCursor("", true, false, _trackToggle.IsChecked == true);
+                    RefreshEquationScans(false);
+                    SetStatus("已插入空白原生公式 " + lbl + "，可在 Word 顶部「公式」栏直接编辑");
+                });
+            }));
+            eqBlankRow.Children.Add(StyledButton("+ 空白行内公式", "SecondaryBtnStyle", delegate
+            {
+                RunAction("插入空白行内公式", delegate
+                {
+                    _word.InsertNativeEquationAtCursor("", false, true, _trackToggle.IsChecked == true);
+                    SetStatus("已插入空白行内公式，可在 Word 顶部「公式」栏直接编辑");
+                });
+            }));
+            eqAdd.Children.Add(eqBlankRow);
+
+            eqAdd.Children.Add(new TextBlock { Text = "公式表达式（支持 LaTeX / Word 线性公式）：", FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 0, 0, 3) });
+            _tbEqExpr = new TextBox
+            {
+                Height = 60,
+                AcceptsReturn = true,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Text = @"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}",
+                ToolTip = "支持 LaTeX（如 \\frac{a}{b}, \\sum_{i=1}^n x_i）或 Word 线性公式",
+                Margin = new Thickness(0, 0, 0, 5)
+            };
+            eqAdd.Children.Add(_tbEqExpr);
+
+            WrapPanel eqChips = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            KeyValuePair<string, string>[] eqSnippets = new KeyValuePair<string, string>[]
+            {
+                new KeyValuePair<string, string>("分数", @"\frac{a}{b}"),
+                new KeyValuePair<string, string>("根号", @"\sqrt{a^2 + b^2}"),
+                new KeyValuePair<string, string>("上下标", @"x_{i}^{2}"),
+                new KeyValuePair<string, string>("求和", @"\sum_{i=1}^{n} x_i"),
+                new KeyValuePair<string, string>("积分", @"\int_{0}^{\infty} e^{-x^2} dx"),
+                new KeyValuePair<string, string>("偏导", @"\frac{\partial f}{\partial x}"),
+                new KeyValuePair<string, string>("矩阵", @"\begin{pmatrix} a & b \\ c & d \end{pmatrix}"),
+                new KeyValuePair<string, string>("希腊", @"\alpha + \beta = \gamma")
+            };
+            for (int i = 0; i < eqSnippets.Length; i++)
+            {
+                string snip = eqSnippets[i].Value;
+                eqChips.Children.Add(ChipButton(eqSnippets[i].Key, delegate { InsertEqSnippet(snip); }));
+            }
+            eqChips.Children.Add(ChipButton("清空", delegate { _tbEqExpr.Text = ""; _tbEqExpr.Focus(); }));
+            eqAdd.Children.Add(eqChips);
+
+            WrapPanel eqInsertRow = new WrapPanel();
+            eqInsertRow.Children.Add(StyledButton("插入居中编号公式", "PrimaryBtnStyle", delegate
+            {
+                string expr = _tbEqExpr.Text.Trim();
+                RunAction("插入居中编号公式", delegate
+                {
+                    string lbl = _word.InsertNativeEquationAtCursor(expr, true, false, _trackToggle.IsChecked == true);
+                    RefreshEquationScans(false);
+                    SetStatus("已插入居中原生公式 " + lbl + "（已添加交叉引用书签）");
+                });
+            }));
+            eqInsertRow.Children.Add(StyledButton("插入行内公式", "SecondaryBtnStyle", delegate
+            {
+                string expr = _tbEqExpr.Text.Trim();
+                RunAction("插入行内公式", delegate
+                {
+                    _word.InsertNativeEquationAtCursor(expr, false, true, _trackToggle.IsChecked == true);
+                    RefreshEquationScans(false);
+                    SetStatus("已插入行内 Word 原生公式");
+                });
+            }));
+            eqInsertRow.Children.Add(StyledButton("重排公式编号", "SecondaryBtnStyle", delegate
+            {
+                RunAction("重排公式编号", delegate
+                {
+                    int n = _word.RenumberAllEquations(_trackToggle.IsChecked == true);
+                    RefreshEquationScans(false);
+                    SetStatus("已重排 " + n + " 个公式编号并更新全部交叉引用");
+                });
+            }));
+            eqAdd.Children.Add(eqInsertRow);
+            eqTab.Children.Add(WrapCard(eqAdd));
+
+            StackPanel eqScan = new StackPanel();
+            DockPanel esh = new DockPanel();
+            Button btnSE = StyledButton("扫描已有公式", "SecondaryBtnStyle", delegate { RefreshEquationScans(true); });
+            DockPanel.SetDock(btnSE, Dock.Right);
+            esh.Children.Add(btnSE);
+            esh.Children.Add(SectionTitle("文档已有公式（插交叉引用 / 定位）"));
+            eqScan.Children.Add(esh);
+
+            StackPanel eqRefFmtRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 2) };
+            eqRefFmtRow.Children.Add(new TextBlock { Text = "引用显示:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
+            _cbEqRefFormat = new ComboBox { Width = 96, Margin = new Thickness(4, 0, 0, 0) };
+            _cbEqRefFormat.Items.Add("式(1)");
+            _cbEqRefFormat.Items.Add("(1)");
+            _cbEqRefFormat.SelectedIndex = 0;
+            eqRefFmtRow.Children.Add(_cbEqRefFormat);
+            eqScan.Children.Add(eqRefFmtRow);
+
+            _docEqListPanel = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
+            eqScan.Children.Add(_docEqListPanel);
+            eqTab.Children.Add(WrapCard(eqScan));
+
             Grid subHost = new Grid();
-            _assetSubViews = new UIElement[] { WrapScroll(refTab), WrapScroll(imgTab), WrapScroll(tblTab) };
-            for (int i = 0; i < 3; i++) subHost.Children.Add(_assetSubViews[i]);
+            _assetSubViews = new UIElement[] { WrapScroll(refTab), WrapScroll(imgTab), WrapScroll(tblTab), WrapScroll(eqTab) };
+            for (int i = 0; i < 4; i++) subHost.Children.Add(_assetSubViews[i]);
             Grid.SetRow(subHost, 1);
             host.Children.Add(subHost);
             return host;
@@ -1628,6 +1755,69 @@ namespace WordCraft
                 if (tbls == 0) _docTableListPanel.Children.Add(new TextBlock { Text = "未扫描到表题。", FontSize = 11, Foreground = MutedBrush });
                 SetStatus("扫描完成：" + figs + " 张图、" + tbls + " 张表");
             });
+        }
+
+        private void InsertEqSnippet(string snippet)
+        {
+            if (_tbEqExpr == null) return;
+            int start = _tbEqExpr.SelectionStart;
+            int len = _tbEqExpr.SelectionLength;
+            string current = _tbEqExpr.Text ?? "";
+            if (start < 0) start = current.Length;
+            if (start > current.Length) start = current.Length;
+            if (start + len > current.Length) len = current.Length - start;
+            _tbEqExpr.Text = current.Substring(0, start) + snippet + current.Substring(start + len);
+            _tbEqExpr.SelectionStart = start + snippet.Length;
+            _tbEqExpr.SelectionLength = 0;
+            _tbEqExpr.Focus();
+        }
+
+        private void RefreshEquationScans(bool announce)
+        {
+            if (_docEqListPanel == null) return;
+            Action work = delegate
+            {
+                List<DocumentObjectItem> eqs = _word.ScanDocumentEquations();
+                _docEqListPanel.Children.Clear();
+                foreach (DocumentObjectItem obj in eqs)
+                {
+                    DocumentObjectItem cur = obj;
+                    bool hasNum = cur.LabelStart >= 0 && cur.LabelEnd > cur.LabelStart;
+                    DockPanel row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+                    Button jBtn = StyledButton("定位", "SecondaryBtnStyle", delegate { _word.JumpToRangeStart(cur.RangeStart); });
+                    jBtn.Padding = new Thickness(6, 1, 6, 1);
+                    DockPanel.SetDock(jBtn, Dock.Right);
+                    row.Children.Add(jBtn);
+                    if (hasNum)
+                    {
+                        Button rBtn = StyledButton("插引用", "PrimaryBtnStyle", delegate
+                        {
+                            RunAction("插公式引用", delegate
+                            {
+                                bool withShi = _cbEqRefFormat == null || _cbEqRefFormat.SelectedIndex == 0;
+                                _word.InsertEquationCrossReference(cur.Label, cur.RangeStart, cur.LabelStart, cur.LabelEnd, withShi, _trackToggle.IsChecked == true);
+                                SetStatus("已插入可跳转公式交叉引用「" + (withShi ? "式" : "") + cur.Label + "」（Ctrl+点击跳转）");
+                            });
+                        });
+                        rBtn.Padding = new Thickness(6, 1, 6, 1);
+                        rBtn.Margin = new Thickness(0, 0, 3, 0);
+                        DockPanel.SetDock(rBtn, Dock.Right);
+                        row.Children.Add(rBtn);
+                    }
+                    row.Children.Add(new TextBlock { Text = cur.FullText, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+                    _docEqListPanel.Children.Add(row);
+                }
+                if (eqs.Count == 0)
+                {
+                    _docEqListPanel.Children.Add(new TextBlock { Text = "未扫描到 Word 原生公式（OMath）。", FontSize = 11, Foreground = MutedBrush });
+                }
+                if (announce) SetStatus("扫描完成：" + eqs.Count + " 个原生公式");
+            };
+            if (announce) RunAction("扫描公式", work);
+            else
+            {
+                try { work(); } catch { }
+            }
         }
 
         private TableAssetItem ParseTableCsv(string caption, string raw)

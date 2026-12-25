@@ -38,6 +38,9 @@ namespace WordCraft
         private const int WdStyleHeading3 = -4;
         private const int WdStyleNormal = -1;
         private const int WdStyleTitle = -63;
+        private const int WdOMathDisplay = 0;
+        private const int WdOMathInline = 1;
+        private const int WdPreferredWidthPercent = 2;
 
         public WordService(object application)
         {
@@ -1718,6 +1721,7 @@ namespace WordCraft
                 {
                     try
                     {
+                        if (IsEquationLayoutTable(tbl)) continue;
                         if (tpl.ThreeLineTables)
                         {
                             StyleTableAsThreeLine(tbl);
@@ -2339,6 +2343,540 @@ namespace WordCraft
                 }
                 InsertRefFieldAtRange(doc, doc.Range(insStart, insEnd), bmName, false);
             });
+        }
+
+        private bool IsEquationLayoutTable(dynamic tbl)
+        {
+            try
+            {
+                if (tbl == null) return false;
+                if ((int)tbl.Rows.Count == 1 && (int)tbl.Columns.Count == 3 && (int)tbl.Range.OMaths.Count > 0)
+                {
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static readonly Regex EqNumberRegex = new Regex(@"([（(]\s*(\d+(?:[.\-]\d+)*)\s*[）)])");
+        private static readonly Regex EqNumberExactRegex = new Regex(@"^\s*([（(]\s*(\d+(?:[.\-]\d+)*)\s*[）)])\s*$");
+
+        private static string CleanMathPreview(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "[空白公式]";
+            string t = raw.Replace("\r", " ").Replace("\n", " ").Replace("\a", " ").Replace("\u200B", "");
+            t = Regex.Replace(t, @"\s+", " ").Trim();
+            if (t.Length == 0) return "[空白公式]";
+            if (t.Length > 40) t = t.Substring(0, 40) + "…";
+            return t;
+        }
+
+        private void FindEquationNumberForOMath(dynamic om, out string label, out string digits, out int labelStart, out int labelEnd)
+        {
+            label = "";
+            digits = "";
+            labelStart = -1;
+            labelEnd = -1;
+            try
+            {
+                dynamic r = om.Range;
+                int omEnd = Convert.ToInt32(r.End);
+
+                if (IsRangeInTableFast(r))
+                {
+                    try
+                    {
+                        dynamic tbl = r.Tables[1];
+                        int colCount = Convert.ToInt32(tbl.Columns.Count);
+                        int rowIdx = 1;
+                        try { rowIdx = Convert.ToInt32(r.Cells[1].RowIndex); } catch { }
+                        if (colCount >= 2)
+                        {
+                            dynamic rightCell = tbl.Cell(rowIdx, colCount).Range;
+                            int cStart = Convert.ToInt32(rightCell.Start);
+                            string cRaw = Convert.ToString(rightCell.Text) ?? "";
+                            string cTrim = cRaw.TrimEnd('\r', '\a', ' ', '\t');
+                            Match m = EqNumberExactRegex.Match(cTrim);
+                            if (m.Success)
+                            {
+                                label = m.Groups[1].Value;
+                                digits = m.Groups[2].Value;
+                                labelStart = cStart + m.Groups[1].Index;
+                                labelEnd = labelStart + m.Groups[1].Length;
+                                return;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                // Fallback: trailing (N) in the same paragraph after the OMath range
+                try
+                {
+                    dynamic pr = r.Paragraphs[1].Range;
+                    int pStart = Convert.ToInt32(pr.Start);
+                    string pRaw = Convert.ToString(pr.Text) ?? "";
+                    int searchFrom = Math.Max(0, Math.Min(pRaw.Length, omEnd - pStart));
+                    string tail = pRaw.Substring(searchFrom);
+                    Match m = Regex.Match(tail, @"([（(]\s*(\d+(?:[.\-]\d+)*)\s*[）)])[\s\r\a]*$");
+                    if (m.Success)
+                    {
+                        label = m.Groups[1].Value;
+                        digits = m.Groups[2].Value;
+                        labelStart = pStart + searchFrom + m.Groups[1].Index;
+                        labelEnd = labelStart + m.Groups[1].Length;
+                    }
+                }
+                catch { }
+            }
+            catch { }
+        }
+
+        private List<DocumentObjectItem> ScanDocumentEquationsInternal(dynamic doc)
+        {
+            List<DocumentObjectItem> items = new List<DocumentObjectItem>();
+            try
+            {
+                int total = (int)doc.OMaths.Count;
+                int limit = Math.Min(total, 500);
+                for (int i = 1; i <= limit; i++)
+                {
+                    try
+                    {
+                        dynamic om = doc.OMaths[i];
+                        dynamic r = om.Range;
+                        int eqStart = Convert.ToInt32(r.Start);
+                        string preview = CleanMathPreview(Convert.ToString(r.Text) ?? "");
+
+                        string numLabel;
+                        string numDigits;
+                        int lblStart;
+                        int lblEnd;
+                        FindEquationNumberForOMath(om, out numLabel, out numDigits, out lblStart, out lblEnd);
+
+                        bool hasNum = lblStart >= 0 && lblEnd > lblStart && numLabel.Length > 0;
+                        DocumentObjectItem obj = new DocumentObjectItem();
+                        obj.Kind = "equation";
+                        obj.Label = hasNum ? numLabel : ("公式 #" + i);
+                        obj.FullText = hasNum ? (numLabel + "  " + preview) : ("未编号 #" + i + "  " + preview);
+                        obj.ParagraphIndex = i;
+                        obj.RangeStart = eqStart;
+                        obj.LabelStart = lblStart;
+                        obj.LabelEnd = lblEnd;
+                        items.Add(obj);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return items;
+        }
+
+        public List<DocumentObjectItem> ScanDocumentEquations()
+        {
+            if (!HasActiveDocument()) return new List<DocumentObjectItem>();
+            return ScanDocumentEquationsInternal(_app.ActiveDocument);
+        }
+
+        private int GetNextEquationNumber(dynamic doc)
+        {
+            int maxNum = 0;
+            List<DocumentObjectItem> existing = ScanDocumentEquationsInternal(doc);
+            for (int i = 0; i < existing.Count; i++)
+            {
+                if (existing[i].LabelStart < 0) continue;
+                Match m = Regex.Match(existing[i].Label ?? "", @"\d+");
+                if (m.Success)
+                {
+                    int val;
+                    if (int.TryParse(m.Value, out val) && val > maxNum)
+                    {
+                        maxNum = val;
+                    }
+                }
+            }
+            return maxNum + 1;
+        }
+
+        public string InsertNativeEquationAtCursor(string expression, bool numbered, bool inlineMode, bool track)
+        {
+            string raw = (expression ?? "").Trim();
+            string linear = raw.Length > 0 ? ChineseTypography.LatexToWordMathLinear(raw) : "";
+            string assignedLabel = "";
+
+            ExecuteUndoable("插入原生公式", track, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                int docEnd = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
+
+                // If the cursor is currently inside a numbered equation layout table,
+                // step outside after it when inserting a new equation table so tables never nest.
+                if (numbered && IsRangeInTableFast(sel.Range))
+                {
+                    try
+                    {
+                        dynamic curTbl = sel.Range.Tables[1];
+                        if (IsEquationLayoutTable(curTbl))
+                        {
+                            int afterOuter = Convert.ToInt32(curTbl.Range.End);
+                            int curDocEnd = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
+                            if (afterOuter >= curDocEnd)
+                            {
+                                dynamic br = doc.Range(curDocEnd, curDocEnd);
+                                br.InsertParagraphAfter();
+                                afterOuter = curDocEnd + 1;
+                            }
+                            sel.SetRange(afterOuter, afterOuter);
+                        }
+                    }
+                    catch { }
+                }
+
+                if (numbered)
+                {
+                    int nextNum = GetNextEquationNumber(doc);
+                    assignedLabel = "(" + nextNum + ")";
+
+                    // Ensure table starts on a clean paragraph
+                    int insPos = Convert.ToInt32(sel.Start);
+                    int selEnd = Convert.ToInt32(sel.End);
+                    if (selEnd > insPos)
+                    {
+                        string selTxt = Convert.ToString(sel.Text) ?? "";
+                        if (selTxt.EndsWith("\r")) selEnd = Math.Max(insPos, selEnd - 1);
+                        if (selEnd > insPos) doc.Range(insPos, selEnd).Delete();
+                    }
+                    try
+                    {
+                        dynamic curPara = sel.Paragraphs[1].Range;
+                        string curTxt = (Convert.ToString(curPara.Text) ?? "").Replace("\r", "").Replace("\a", "").Trim();
+                        if (curTxt.Length > 0)
+                        {
+                            int pEnd = Convert.ToInt32(curPara.End) - 1;
+                            if (pEnd >= 0)
+                            {
+                                dynamic breakR = doc.Range(pEnd, pEnd);
+                                breakR.InsertParagraphAfter();
+                                sel.SetRange(pEnd + 1, pEnd + 1);
+                            }
+                        }
+                    }
+                    catch { }
+
+                    dynamic tbl = doc.Tables.Add(sel.Range, 1, 3);
+                    tbl.Borders.Enable = 0;
+                    tbl.AllowAutoFit = false;
+                    tbl.PreferredWidthType = WdPreferredWidthPercent;
+                    tbl.PreferredWidth = 100f;
+                    try
+                    {
+                        tbl.Columns[1].PreferredWidthType = WdPreferredWidthPercent;
+                        tbl.Columns[1].PreferredWidth = 15f;
+                        tbl.Columns[2].PreferredWidthType = WdPreferredWidthPercent;
+                        tbl.Columns[2].PreferredWidth = 70f;
+                        tbl.Columns[3].PreferredWidthType = WdPreferredWidthPercent;
+                        tbl.Columns[3].PreferredWidth = 15f;
+                    }
+                    catch { }
+
+                    dynamic tr = tbl.Range;
+                    tr.ParagraphFormat.LeftIndent = 0f;
+                    tr.ParagraphFormat.RightIndent = 0f;
+                    tr.ParagraphFormat.FirstLineIndent = 0f;
+                    tr.ParagraphFormat.CharacterUnitLeftIndent = 0f;
+                    tr.ParagraphFormat.CharacterUnitRightIndent = 0f;
+                    tr.ParagraphFormat.CharacterUnitFirstLineIndent = 0f;
+                    tr.ParagraphFormat.SpaceBefore = 3f;
+                    tr.ParagraphFormat.SpaceAfter = 3f;
+                    tr.ParagraphFormat.LineSpacingRule = WdLineSpaceSingle;
+                    try { tbl.Range.Cells.VerticalAlignment = WdCellAlignVerticalCenter; } catch { }
+
+                    // Cell (1, 3): right-aligned equation number + hidden bookmark
+                    dynamic c3 = tbl.Cell(1, 3);
+                    c3.VerticalAlignment = WdCellAlignVerticalCenter;
+                    c3.Range.ParagraphFormat.Alignment = WdAlignRight;
+                    dynamic rNum = c3.Range;
+                    rNum.Collapse(WdCollapseStart);
+                    int lblStart = Convert.ToInt32(rNum.Start);
+                    rNum.Text = assignedLabel;
+                    rNum.Font.NameAscii = "Times New Roman";
+                    rNum.Font.NameOther = "Times New Roman";
+                    rNum.Font.NameFarEast = "宋体";
+                    rNum.Font.Size = 10.5f;
+                    int lblEnd = lblStart + assignedLabel.Length;
+                    string bmName = ResolveCaptionBookmarkName(doc, "Eq", nextNum.ToString(), lblStart, lblEnd);
+                    EnsureBookmarkOnRange(doc, bmName, doc.Range(lblStart, lblEnd));
+
+                    // Cell (1, 2): centered native Word OMath
+                    dynamic c2 = tbl.Cell(1, 2);
+                    c2.VerticalAlignment = WdCellAlignVerticalCenter;
+                    c2.Range.ParagraphFormat.Alignment = WdAlignCenter;
+                    int c2Start = Convert.ToInt32(c2.Range.Start);
+
+                    if (linear.Length == 0)
+                    {
+                        sel.SetRange(c2Start, c2Start);
+                        dynamic added = sel.OMaths.Add(sel.Range);
+                        try { added.OMaths[1].Type = WdOMathDisplay; } catch { }
+                        try
+                        {
+                            dynamic omRange = added.OMaths[1].Range;
+                            sel.SetRange(Convert.ToInt32(omRange.Start), Convert.ToInt32(omRange.End));
+                        }
+                        catch { }
+                    }
+                    else
+                    {
+                        dynamic rEq = doc.Range(c2Start, c2Start);
+                        rEq.Text = linear;
+                        dynamic added = doc.OMaths.Add(rEq);
+                        dynamic om = added.OMaths[1];
+                        try { om.Type = WdOMathDisplay; } catch { }
+                        om.BuildUp();
+
+                        // Move cursor to clean paragraph right after the equation table
+                        try
+                        {
+                            int afterTbl = Convert.ToInt32(tbl.Range.End);
+                            int curDocEnd = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
+                            if (afterTbl >= curDocEnd)
+                            {
+                                dynamic afterR = doc.Range(curDocEnd, curDocEnd);
+                                afterR.InsertParagraphAfter();
+                                afterTbl = curDocEnd + 1;
+                            }
+                            sel.SetRange(afterTbl, afterTbl);
+                        }
+                        catch { }
+                    }
+                }
+                else
+                {
+                    int insStart = Convert.ToInt32(sel.Start);
+                    int insEnd = Convert.ToInt32(sel.End);
+                    insStart = Math.Max(0, Math.Min(insStart, docEnd));
+                    insEnd = Math.Max(insStart, Math.Min(insEnd, docEnd));
+                    if (insEnd > insStart)
+                    {
+                        string selTxt = Convert.ToString(doc.Range(insStart, insEnd).Text) ?? "";
+                        if (selTxt.EndsWith("\r")) insEnd = Math.Max(insStart, insEnd - 1);
+                        if (insEnd > insStart && linear.Length > 0) doc.Range(insStart, insEnd).Delete();
+                        else if (insEnd > insStart && linear.Length == 0) insStart = insEnd;
+                    }
+
+                    if (linear.Length == 0)
+                    {
+                        sel.SetRange(insStart, insStart);
+                        dynamic added = sel.OMaths.Add(sel.Range);
+                        try { added.OMaths[1].Type = inlineMode ? WdOMathInline : WdOMathDisplay; } catch { }
+                        try
+                        {
+                            dynamic omRange = added.OMaths[1].Range;
+                            sel.SetRange(Convert.ToInt32(omRange.Start), Convert.ToInt32(omRange.End));
+                        }
+                        catch { }
+                    }
+                    else
+                    {
+                        dynamic rEq = doc.Range(insStart, insStart);
+                        rEq.Text = linear;
+                        dynamic added = doc.OMaths.Add(rEq);
+                        dynamic om = added.OMaths[1];
+                        try { om.Type = inlineMode ? WdOMathInline : WdOMathDisplay; } catch { }
+                        om.BuildUp();
+                        try
+                        {
+                            int afterOm = Convert.ToInt32(om.Range.End);
+                            sel.SetRange(afterOm, afterOm);
+                        }
+                        catch { }
+                    }
+                }
+            });
+
+            if (linear.Length == 0)
+            {
+                try { _app.ActiveWindow.Activate(); } catch { }
+            }
+
+            return assignedLabel;
+        }
+
+        public void InsertEquationCrossReference(string label, int eqRangeStart, int labelStart, int labelEnd, bool withShiPrefix, bool track)
+        {
+            ExecuteUndoable("插入公式交叉引用 " + label, track, delegate(dynamic doc)
+            {
+                int insStart = Convert.ToInt32(_app.Selection.Start);
+                int insEnd = Convert.ToInt32(_app.Selection.End);
+
+                int foundStart = -1;
+                int foundEnd = -1;
+                string digits = "";
+
+                int docEnd = Convert.ToInt32(doc.Content.End);
+                if (labelStart >= 0 && labelEnd > labelStart && labelEnd <= docEnd)
+                {
+                    try
+                    {
+                        string t = Convert.ToString(doc.Range(labelStart, labelEnd).Text) ?? "";
+                        Match m = EqNumberExactRegex.Match(t);
+                        if (m.Success)
+                        {
+                            foundStart = labelStart + m.Groups[1].Index;
+                            foundEnd = foundStart + m.Groups[1].Length;
+                            digits = m.Groups[2].Value;
+                        }
+                    }
+                    catch { }
+                }
+
+                if (foundStart < 0)
+                {
+                    List<DocumentObjectItem> eqs = ScanDocumentEquationsInternal(doc);
+                    DocumentObjectItem best = null;
+                    int bestDist = int.MaxValue;
+                    for (int i = 0; i < eqs.Count; i++)
+                    {
+                        if (eqs[i].LabelStart < 0) continue;
+                        int dist = Math.Abs(eqs[i].RangeStart - eqRangeStart);
+                        if (dist < bestDist)
+                        {
+                            bestDist = dist;
+                            best = eqs[i];
+                        }
+                    }
+                    if (best != null && bestDist < 200)
+                    {
+                        Match m = EqNumberRegex.Match(best.Label ?? "");
+                        if (m.Success)
+                        {
+                            foundStart = best.LabelStart;
+                            foundEnd = best.LabelEnd;
+                            digits = m.Groups[2].Value;
+                        }
+                    }
+                }
+
+                if (foundStart < 0 || foundEnd <= foundStart)
+                {
+                    throw new InvalidOperationException("该公式尚未编号，请先使用「插入居中编号公式」或为公式添加 (1) 编号后再插交叉引用。");
+                }
+
+                string safeKey = Regex.Replace(digits, @"[^\d]", "_");
+                string bmName = ResolveCaptionBookmarkName(doc, "Eq", safeKey, foundStart, foundEnd);
+                EnsureBookmarkOnRange(doc, bmName, doc.Range(foundStart, foundEnd));
+
+                int maxPos = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
+                insStart = Math.Max(0, Math.Min(insStart, maxPos));
+                insEnd = Math.Max(insStart, Math.Min(insEnd, maxPos));
+                if (insEnd > insStart)
+                {
+                    string selTxt = Convert.ToString(doc.Range(insStart, insEnd).Text) ?? "";
+                    if (selTxt.EndsWith("\r")) insEnd = Math.Max(insStart, insEnd - 1);
+                    if (insEnd > insStart) doc.Range(insStart, insEnd).Delete();
+                }
+
+                if (withShiPrefix)
+                {
+                    dynamic shiR = doc.Range(insStart, insStart);
+                    shiR.Text = "式";
+                    insStart += 1;
+                }
+
+                InsertRefFieldAtRange(doc, doc.Range(insStart, insStart), bmName, false);
+            });
+        }
+
+        public int RenumberAllEquations(bool track)
+        {
+            int count = 0;
+            ExecuteUndoable("重排全文公式编号", track, true, delegate(dynamic doc)
+            {
+                List<DocumentObjectItem> all = ScanDocumentEquationsInternal(doc);
+                List<DocumentObjectItem> numbered = new List<DocumentObjectItem>();
+                for (int i = 0; i < all.Count; i++)
+                {
+                    if (all[i].LabelStart >= 0 && all[i].LabelEnd > all[i].LabelStart)
+                    {
+                        numbered.Add(all[i]);
+                    }
+                }
+                if (numbered.Count == 0) return;
+
+                // Sort ascending by document position so sequential numbers match reading order
+                numbered.Sort(delegate(DocumentObjectItem a, DocumentObjectItem b)
+                {
+                    return a.LabelStart.CompareTo(b.LabelStart);
+                });
+
+                // Snapshot existing _WCRef_Eq_* bookmarks BEFORE mutating any label text
+                string[] preservedNames = new string[numbered.Count];
+                bool prevShowHidden = false;
+                bool changedShowHidden = false;
+                try
+                {
+                    prevShowHidden = (bool)doc.Bookmarks.ShowHidden;
+                    if (!prevShowHidden)
+                    {
+                        doc.Bookmarks.ShowHidden = true;
+                        changedShowHidden = true;
+                    }
+                    Dictionary<string, string> bmBySpan = new Dictionary<string, string>();
+                    foreach (dynamic bm in doc.Bookmarks)
+                    {
+                        try
+                        {
+                            string bn = Convert.ToString(bm.Name) ?? "";
+                            if (!bn.StartsWith("_WCRef_Eq_")) continue;
+                            dynamic br = bm.Range;
+                            string spanKey = Convert.ToInt32(br.Start) + ":" + Convert.ToInt32(br.End);
+                            if (!bmBySpan.ContainsKey(spanKey)) bmBySpan[spanKey] = bn;
+                        }
+                        catch { }
+                    }
+                    for (int i = 0; i < numbered.Count; i++)
+                    {
+                        string spanKey = numbered[i].LabelStart + ":" + numbered[i].LabelEnd;
+                        string existingName;
+                        if (bmBySpan.TryGetValue(spanKey, out existingName))
+                        {
+                            preservedNames[i] = existingName;
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (changedShowHidden)
+                    {
+                        try { doc.Bookmarks.ShowHidden = prevShowHidden; } catch { }
+                    }
+                }
+
+                // Mutate in reverse order so earlier character offsets remain valid
+                for (int i = numbered.Count - 1; i >= 0; i--)
+                {
+                    int newNum = i + 1;
+                    string newLabel = "(" + newNum + ")";
+                    DocumentObjectItem item = numbered[i];
+                    try
+                    {
+                        dynamic lblRange = doc.Range(item.LabelStart, item.LabelEnd);
+                        lblRange.Text = newLabel;
+                        int newEnd = item.LabelStart + newLabel.Length;
+                        string bmName = !string.IsNullOrEmpty(preservedNames[i])
+                            ? preservedNames[i]
+                            : MakeSafeBookmarkName("Eq", newNum.ToString());
+                        EnsureBookmarkOnRange(doc, bmName, doc.Range(item.LabelStart, newEnd));
+                        count++;
+                    }
+                    catch { }
+                }
+
+                UpdateRefFieldsInternal(doc);
+            });
+            return count;
         }
 
         public void InsertCitationAndSyncBibliography(int citeIndex, List<ReferenceItem> allItems, string style, bool track)

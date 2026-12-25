@@ -571,5 +571,404 @@ namespace WordCraft
             if (!string.IsNullOrEmpty(item.Doi)) g.Append(" DOI: ").Append(item.Doi).Append(".");
             return g.ToString();
         }
+
+        private static readonly Dictionary<string, string> LatexSymbols = BuildLatexSymbolMap();
+
+        private static Dictionary<string, string> BuildLatexSymbolMap()
+        {
+            Dictionary<string, string> m = new Dictionary<string, string>(StringComparer.Ordinal);
+            // N-ary & calculus
+            m["sum"] = "\u2211";
+            m["prod"] = "\u220F";
+            m["int"] = "\u222B";
+            m["iint"] = "\u222C";
+            m["iiint"] = "\u222D";
+            m["oint"] = "\u222E";
+            m["sqrt"] = "\u221A";
+            m["partial"] = "\u2202";
+            m["nabla"] = "\u2207";
+            m["infty"] = "\u221E";
+
+            // Operators & relations
+            m["pm"] = "\u00B1";
+            m["mp"] = "\u2213";
+            m["times"] = "\u00D7";
+            m["div"] = "\u00F7";
+            m["cdot"] = "\u22C5";
+            m["leq"] = "\u2264";
+            m["le"] = "\u2264";
+            m["geq"] = "\u2265";
+            m["ge"] = "\u2265";
+            m["neq"] = "\u2260";
+            m["ne"] = "\u2260";
+            m["approx"] = "\u2248";
+            m["equiv"] = "\u2261";
+            m["sim"] = "\u223C";
+            m["propto"] = "\u221D";
+            m["in"] = "\u2208";
+            m["notin"] = "\u2209";
+            m["subset"] = "\u2282";
+            m["subseteq"] = "\u2286";
+            m["supset"] = "\u2283";
+            m["supseteq"] = "\u2287";
+            m["cup"] = "\u222A";
+            m["cap"] = "\u2229";
+            m["emptyset"] = "\u2205";
+            m["forall"] = "\u2200";
+            m["exists"] = "\u2203";
+            m["to"] = "\u2192";
+            m["rightarrow"] = "\u2192";
+            m["leftarrow"] = "\u2190";
+            m["leftrightarrow"] = "\u2194";
+            m["Rightarrow"] = "\u21D2";
+            m["Leftarrow"] = "\u21D0";
+            m["Leftrightarrow"] = "\u21D4";
+            m["cdots"] = "\u2026";
+            m["dots"] = "\u2026";
+            m["ldots"] = "\u2026";
+            m["degree"] = "\u00B0";
+
+            // Greek lowercase
+            m["alpha"] = "\u03B1";
+            m["beta"] = "\u03B2";
+            m["gamma"] = "\u03B3";
+            m["delta"] = "\u03B4";
+            m["epsilon"] = "\u03B5";
+            m["varepsilon"] = "\u03B5";
+            m["zeta"] = "\u03B6";
+            m["eta"] = "\u03B7";
+            m["theta"] = "\u03B8";
+            m["vartheta"] = "\u03D1";
+            m["iota"] = "\u03B9";
+            m["kappa"] = "\u03BA";
+            m["lambda"] = "\u03BB";
+            m["mu"] = "\u03BC";
+            m["nu"] = "\u03BD";
+            m["xi"] = "\u03BE";
+            m["omicron"] = "\u03BF";
+            m["pi"] = "\u03C0";
+            m["rho"] = "\u03C1";
+            m["varrho"] = "\u03F1";
+            m["sigma"] = "\u03C3";
+            m["tau"] = "\u03C4";
+            m["upsilon"] = "\u03C5";
+            m["phi"] = "\u03C6";
+            m["varphi"] = "\u03C6";
+            m["chi"] = "\u03C7";
+            m["psi"] = "\u03C8";
+            m["omega"] = "\u03C9";
+
+            // Greek uppercase
+            m["Gamma"] = "\u0393";
+            m["Delta"] = "\u0394";
+            m["Theta"] = "\u0398";
+            m["Lambda"] = "\u039B";
+            m["Xi"] = "\u039E";
+            m["Pi"] = "\u03A0";
+            m["Sigma"] = "\u03A3";
+            m["Upsilon"] = "\u03A5";
+            m["Phi"] = "\u03A6";
+            m["Psi"] = "\u03A8";
+            m["Omega"] = "\u03A9";
+
+            // Common functions kept as plain text
+            string[] funcs = new string[]
+            {
+                "sin", "cos", "tan", "cot", "sec", "csc",
+                "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
+                "log", "ln", "exp", "lim", "max", "min", "sup", "inf", "det", "arg", "mod"
+            };
+            for (int i = 0; i < funcs.Length; i++)
+            {
+                m[funcs[i]] = funcs[i];
+            }
+            return m;
+        }
+
+        private static string ReadBracedGroup(string s, int startIdx, out int nextIdx)
+        {
+            nextIdx = startIdx;
+            if (string.IsNullOrEmpty(s) || startIdx < 0) return null;
+            int i = startIdx;
+            while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
+            if (i >= s.Length || s[i] != '{') return null;
+            int depth = 0;
+            int contentStart = i + 1;
+            for (; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (ch == '\\' && i + 1 < s.Length)
+                {
+                    i++;
+                    continue;
+                }
+                if (ch == '{') depth++;
+                else if (ch == '}')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        nextIdx = i + 1;
+                        return s.Substring(contentStart, i - contentStart);
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static string ExpandFractions(string s)
+        {
+            string[] cmds = new string[] { "\\dfrac", "\\tfrac", "\\frac" };
+            for (int pass = 0; pass < 16; pass++)
+            {
+                bool changed = false;
+                StringBuilder sb = new StringBuilder(s.Length + 16);
+                int i = 0;
+                while (i < s.Length)
+                {
+                    string matchedCmd = null;
+                    for (int c = 0; c < cmds.Length; c++)
+                    {
+                        string cmd = cmds[c];
+                        if (i + cmd.Length <= s.Length && string.Compare(s, i, cmd, 0, cmd.Length, StringComparison.Ordinal) == 0)
+                        {
+                            int afterCmd = i + cmd.Length;
+                            if (afterCmd < s.Length && !char.IsLetter(s[afterCmd]))
+                            {
+                                matchedCmd = cmd;
+                                break;
+                            }
+                        }
+                    }
+                    if (matchedCmd != null)
+                    {
+                        int afterNum;
+                        string num = ReadBracedGroup(s, i + matchedCmd.Length, out afterNum);
+                        int afterDen = afterNum;
+                        string den = (num != null) ? ReadBracedGroup(s, afterNum, out afterDen) : null;
+                        if (num != null && den != null)
+                        {
+                            sb.Append("(").Append(num).Append(")/(").Append(den).Append(")");
+                            i = afterDen;
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    sb.Append(s[i]);
+                    i++;
+                }
+                s = sb.ToString();
+                if (!changed) break;
+            }
+            return s;
+        }
+
+        private static string ExpandSqrts(string s)
+        {
+            const string cmd = "\\sqrt";
+            for (int pass = 0; pass < 16; pass++)
+            {
+                bool changed = false;
+                StringBuilder sb = new StringBuilder(s.Length + 16);
+                int i = 0;
+                while (i < s.Length)
+                {
+                    if (i + cmd.Length <= s.Length && string.Compare(s, i, cmd, 0, cmd.Length, StringComparison.Ordinal) == 0)
+                    {
+                        int j = i + cmd.Length;
+                        if (j < s.Length && !char.IsLetter(s[j]))
+                        {
+                            int k = j;
+                            while (k < s.Length && char.IsWhiteSpace(s[k])) k++;
+                            string degree = null;
+                            if (k < s.Length && s[k] == '[')
+                            {
+                                int closeBracket = s.IndexOf(']', k + 1);
+                                if (closeBracket > k)
+                                {
+                                    degree = s.Substring(k + 1, closeBracket - k - 1).Trim();
+                                    j = closeBracket + 1;
+                                }
+                            }
+                            int afterRad;
+                            string rad = ReadBracedGroup(s, j, out afterRad);
+                            if (rad != null)
+                            {
+                                if (degree != null && degree.Length > 0)
+                                    sb.Append("\u221A(").Append(degree).Append("&").Append(rad).Append(")");
+                                else
+                                    sb.Append("\u221A(").Append(rad).Append(")");
+                                i = afterRad;
+                                changed = true;
+                                continue;
+                            }
+                        }
+                    }
+                    sb.Append(s[i]);
+                    i++;
+                }
+                s = sb.ToString();
+                if (!changed) break;
+            }
+            return s;
+        }
+
+        private static string StripTextWrappers(string s)
+        {
+            string[] cmds = new string[] { "\\operatorname", "\\mathrm", "\\mathbf", "\\mathit", "\\text" };
+            for (int pass = 0; pass < 12; pass++)
+            {
+                bool changed = false;
+                StringBuilder sb = new StringBuilder(s.Length);
+                int i = 0;
+                while (i < s.Length)
+                {
+                    string matchedCmd = null;
+                    for (int c = 0; c < cmds.Length; c++)
+                    {
+                        string cmd = cmds[c];
+                        if (i + cmd.Length <= s.Length && string.Compare(s, i, cmd, 0, cmd.Length, StringComparison.Ordinal) == 0)
+                        {
+                            int afterCmd = i + cmd.Length;
+                            if (afterCmd < s.Length && !char.IsLetter(s[afterCmd]))
+                            {
+                                matchedCmd = cmd;
+                                break;
+                            }
+                        }
+                    }
+                    if (matchedCmd != null)
+                    {
+                        int afterGrp;
+                        string inner = ReadBracedGroup(s, i + matchedCmd.Length, out afterGrp);
+                        if (inner != null)
+                        {
+                            sb.Append(inner);
+                            i = afterGrp;
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    sb.Append(s[i]);
+                    i++;
+                }
+                s = sb.ToString();
+                if (!changed) break;
+            }
+            return s;
+        }
+
+        private static string ConvertBracedScripts(string s)
+        {
+            for (int pass = 0; pass < 16; pass++)
+            {
+                bool changed = false;
+                StringBuilder sb = new StringBuilder(s.Length + 8);
+                int i = 0;
+                while (i < s.Length)
+                {
+                    char ch = s[i];
+                    if ((ch == '^' || ch == '_') && i + 1 < s.Length)
+                    {
+                        int afterGrp;
+                        string inner = ReadBracedGroup(s, i + 1, out afterGrp);
+                        if (inner != null)
+                        {
+                            sb.Append(ch).Append("(").Append(inner).Append(")");
+                            i = afterGrp;
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    sb.Append(ch);
+                    i++;
+                }
+                s = sb.ToString();
+                if (!changed) break;
+            }
+            return s;
+        }
+
+        private static string ConvertMatrixEnvironments(string s)
+        {
+            return Regex.Replace(s, @"\\begin\{(pmatrix|bmatrix|vmatrix|matrix)\}([\s\S]*?)\\end\{\1\}", delegate(Match m)
+            {
+                string env = m.Groups[1].Value;
+                string body = m.Groups[2].Value.Replace("\r", " ").Replace("\n", " ");
+                string[] rawRows = Regex.Split(body, @"\\\\");
+                List<string> rows = new List<string>();
+                for (int r = 0; r < rawRows.Length; r++)
+                {
+                    string rt = rawRows[r].Trim();
+                    if (rt.Length == 0) continue;
+                    string[] rawCols = rt.Split('&');
+                    for (int c = 0; c < rawCols.Length; c++)
+                    {
+                        rawCols[c] = rawCols[c].Trim();
+                    }
+                    rows.Add(string.Join("&", rawCols));
+                }
+                string mat = "\u25A0(" + string.Join("@", rows.ToArray()) + ")";
+                if (env == "pmatrix") return "(" + mat + ")";
+                if (env == "bmatrix") return "[" + mat + "]";
+                if (env == "vmatrix") return "|" + mat + "|";
+                return mat;
+            });
+        }
+
+        public static string LatexToWordMathLinear(string input)
+        {
+            if (string.IsNullOrWhiteSpace(input)) return "";
+            string s = input.Trim();
+
+            // 1. Strip outer display/inline math delimiters if present
+            if (s.Length >= 4 && s.StartsWith("$$") && s.EndsWith("$$"))
+                s = s.Substring(2, s.Length - 4).Trim();
+            else if (s.Length >= 4 && s.StartsWith("\\[") && s.EndsWith("\\]"))
+                s = s.Substring(2, s.Length - 4).Trim();
+            else if (s.Length >= 4 && s.StartsWith("\\(") && s.EndsWith("\\)"))
+                s = s.Substring(2, s.Length - 4).Trim();
+            else if (s.Length >= 2 && s.StartsWith("$") && s.EndsWith("$"))
+                s = s.Substring(1, s.Length - 2).Trim();
+
+            // 2. Convert matrices before normalizing \\ and braces
+            s = ConvertMatrixEnvironments(s);
+
+            // 3. Normalize \left / \right delimiters and escaped braces
+            s = s.Replace("\\left(", "(").Replace("\\right)", ")")
+                 .Replace("\\left[", "[").Replace("\\right]", "]")
+                 .Replace("\\left|", "|").Replace("\\right|", "|")
+                 .Replace("\\left\\{", "{").Replace("\\right\\}", "}")
+                 .Replace("\\left.", "").Replace("\\right.", "")
+                 .Replace("\\{", "{").Replace("\\}", "}");
+
+            // 4. Expand \frac, \sqrt, and formatting wrappers
+            s = ExpandFractions(s);
+            s = ExpandSqrts(s);
+            s = StripTextWrappers(s);
+
+            // 5. Spacing commands
+            s = s.Replace("\\qquad", " ").Replace("\\quad", " ")
+                 .Replace("\\,", " ").Replace("\\;", " ").Replace("\\ ", " ");
+
+            // 6. Convert braced scripts ^{...} and _{...}
+            s = ConvertBracedScripts(s);
+
+            // 7. Replace LaTeX command tokens using lookup table
+            s = Regex.Replace(s, @"\\([A-Za-z]+)", delegate(Match m)
+            {
+                string key = m.Groups[1].Value;
+                string val;
+                if (LatexSymbols.TryGetValue(key, out val))
+                {
+                    return val;
+                }
+                return m.Value;
+            });
+
+            // 8. Collapse whitespace and trim
+            s = Regex.Replace(s, @"\s+", " ").Trim();
+            return s;
+        }
     }
 }
