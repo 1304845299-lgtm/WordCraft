@@ -1,0 +1,2760 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.RegularExpressions;
+
+namespace WordCraft
+{
+    public class WordService
+    {
+        private readonly dynamic _app;
+
+        // Word COM constants (avoid PIA dependency)
+        private const int WdAlignLeft = 0;
+        private const int WdAlignCenter = 1;
+        private const int WdAlignRight = 2;
+        private const int WdAlignJustify = 3;
+        private const int WdLineSpaceSingle = 0;
+        private const int WdLineSpaceMultiple = 5;
+        private const int WdLineSpaceExactly = 4;
+        private const int WdLineStyleNone = 0;
+        private const int WdLineStyleSingle = 1;
+        private const int WdLineWidth075pt = 6;
+        private const int WdLineWidth150pt = 12;
+        private const int WdBorderTop = -1;
+        private const int WdBorderLeft = -2;
+        private const int WdBorderBottom = -3;
+        private const int WdBorderRight = -4;
+        private const int WdBorderHorizontal = -5;
+        private const int WdBorderVertical = -6;
+        private const int WdCellAlignVerticalCenter = 1;
+        private const int WdWithInTable = 12;
+        private const int WdCollapseEnd = 0;
+        private const int WdCollapseStart = 1;
+        private const int WdFieldRef = 3;
+        private const int WdExportFormatPDF = 17;
+        private const int WdStyleHeading1 = -2;
+        private const int WdStyleHeading2 = -3;
+        private const int WdStyleHeading3 = -4;
+        private const int WdStyleNormal = -1;
+        private const int WdStyleTitle = -63;
+
+        public WordService(object application)
+        {
+            _app = application;
+        }
+
+        private bool HasActiveDocument()
+        {
+            try
+            {
+                return _app != null && _app.Documents != null && (int)_app.Documents.Count > 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public bool GetTrackChanges()
+        {
+            try
+            {
+                if (!HasActiveDocument()) return false;
+                return (bool)_app.ActiveDocument.TrackRevisions;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public void SetTrackChanges(bool enabled)
+        {
+            if (!HasActiveDocument()) return;
+            _app.ActiveDocument.TrackRevisions = enabled;
+        }
+
+        private double CmToPt(double cm)
+        {
+            return cm * 28.3464567;
+        }
+
+        private double PtToCm(double pt)
+        {
+            return pt / 28.3464567;
+        }
+
+        private void ExecuteUndoable(string label, bool enableTrackChanges, Action<dynamic> action)
+        {
+            ExecuteUndoable(label, enableTrackChanges, false, action);
+        }
+
+        private void ExecuteUndoable(string label, bool enableTrackChanges, bool batchMode, Action<dynamic> action)
+        {
+            if (!HasActiveDocument()) throw new InvalidOperationException("当前没有打开的 Word 文档。");
+            dynamic doc = _app.ActiveDocument;
+            dynamic undo = null;
+            bool startedUndo = false;
+            bool prevTrack = false;
+            bool prevScreenUpdating = true;
+            bool changedScreenUpdating = false;
+            bool prevPagination = true;
+            bool changedPagination = false;
+            try
+            {
+                prevTrack = (bool)doc.TrackRevisions;
+                if (enableTrackChanges && !prevTrack)
+                {
+                    doc.TrackRevisions = true;
+                }
+                try
+                {
+                    prevScreenUpdating = (bool)_app.ScreenUpdating;
+                    if (prevScreenUpdating)
+                    {
+                        _app.ScreenUpdating = false;
+                        changedScreenUpdating = true;
+                    }
+                }
+                catch { }
+                if (batchMode)
+                {
+                    try
+                    {
+                        prevPagination = (bool)_app.Options.Pagination;
+                        if (prevPagination)
+                        {
+                            _app.Options.Pagination = false;
+                            changedPagination = true;
+                        }
+                    }
+                    catch { }
+                }
+                try
+                {
+                    undo = _app.UndoRecord;
+                    undo.StartCustomRecord("智排: " + label);
+                    startedUndo = true;
+                }
+                catch
+                {
+                    startedUndo = false;
+                }
+
+                action(doc);
+            }
+            finally
+            {
+                if (startedUndo && undo != null)
+                {
+                    try { undo.EndCustomRecord(); } catch { }
+                }
+                if (changedPagination)
+                {
+                    try { _app.Options.Pagination = prevPagination; } catch { }
+                }
+                if (changedScreenUpdating)
+                {
+                    try { _app.ScreenUpdating = prevScreenUpdating; } catch { }
+                    try { _app.ScreenRefresh(); } catch { }
+                }
+            }
+        }
+
+        private bool IsRangeInTableFast(dynamic range)
+        {
+            try
+            {
+                return (int)range.Tables.Count > 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private dynamic GetParagraphAtRangeStart(dynamic doc, int rangeStart)
+        {
+            int maxPos = 0;
+            try { maxPos = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1); } catch { maxPos = 0; }
+            int pos = Math.Max(0, Math.Min(rangeStart, maxPos));
+            return doc.Range(pos, pos).Paragraphs[1];
+        }
+
+        public string GetSelectionSignature()
+        {
+            try
+            {
+                if (!HasActiveDocument()) return "none";
+                dynamic sel = _app.Selection;
+                int s = (int)sel.Start;
+                int e = (int)sel.End;
+                bool tr = (bool)_app.ActiveDocument.TrackRevisions;
+                return s + ":" + e + ":" + (tr ? "1" : "0");
+            }
+            catch
+            {
+                return "err";
+            }
+        }
+
+        public SelectionSnapshot InspectSelection()
+        {
+            SelectionSnapshot snap = new SelectionSnapshot();
+            if (!HasActiveDocument())
+            {
+                snap.KindLabel = "无文档";
+                return snap;
+            }
+
+            dynamic doc = _app.ActiveDocument;
+            dynamic sel = _app.Selection;
+            snap.TrackChangesOn = (bool)doc.TrackRevisions;
+
+            int selStart = 0;
+            int selEnd = 0;
+            try
+            {
+                selStart = Convert.ToInt32(sel.Start);
+                selEnd = Convert.ToInt32(sel.End);
+            }
+            catch { }
+            int selLen = Math.Max(0, selEnd - selStart);
+
+            try { snap.InTable = IsRangeInTableFast(sel.Range); } catch { snap.InTable = false; }
+
+            // Large selection guard: avoid reading huge strings, Paragraphs.Count, or running Regex on UI thread
+            if (selLen > 4000)
+            {
+                string preview = "";
+                try
+                {
+                    int pvEnd = Math.Min(selEnd, selStart + 200);
+                    preview = Convert.ToString(doc.Range(selStart, pvEnd).Text) ?? "";
+                }
+                catch { }
+                string pvClean = preview.Replace("\r", " ").Replace("\a", "").Trim();
+                snap.PreviewText = pvClean.Length > 80 ? pvClean.Substring(0, 80) + "…" : pvClean;
+                snap.TotalCharCount = selLen;
+                snap.Kind = SelectionKind.MultiPara;
+                snap.KindLabel = string.Format("大选区 (约 {0} 字)", selLen);
+                snap.FontSizeLabel = "混合";
+                snap.LineSpacingLabel = "混合";
+                snap.AlignmentLabel = "混合";
+                return snap;
+            }
+
+            string text = "";
+            try { text = Convert.ToString(sel.Text) ?? ""; } catch { text = ""; }
+            string cleanPreview = text.Replace("\r", " ").Replace("\a", "").Trim();
+            snap.PreviewText = cleanPreview.Length > 80 ? cleanPreview.Substring(0, 80) + "…" : cleanPreview;
+            snap.ChineseCharCount = ChineseTypography.CountChineseChars(text);
+            snap.EnglishWordCount = ChineseTypography.CountEnglishWords(text);
+            snap.TotalCharCount = text.Replace("\r", "").Replace("\a", "").Length;
+
+            try { snap.ParagraphCount = selLen == 0 ? 1 : (int)sel.Paragraphs.Count; } catch { snap.ParagraphCount = 1; }
+
+            if (selLen <= 10 || text.IndexOf('\u0001') >= 0)
+            {
+                try
+                {
+                    if (sel.InlineShapes != null && (int)sel.InlineShapes.Count > 0)
+                    {
+                        snap.HasImage = true;
+                        double wPt = Convert.ToDouble(sel.InlineShapes[1].Width);
+                        snap.ImageWidthCm = Math.Round(PtToCm(wPt), 2);
+                    }
+                }
+                catch { }
+            }
+
+            if (snap.InTable)
+            {
+                try
+                {
+                    dynamic tbl = sel.Tables[1];
+                    int colCount = (int)tbl.Columns.Count;
+                    snap.TableColCount = colCount;
+                    if (colCount > 0 && colCount <= 12)
+                    {
+                        double[] widths = new double[colCount];
+                        double sum = 0;
+                        bool okCols = true;
+                        for (int c = 1; c <= colCount; c++)
+                        {
+                            double w = 0;
+                            try { w = Convert.ToDouble(tbl.Columns[c].Width); }
+                            catch { okCols = false; break; }
+                            if (w <= 0) w = 1.0;
+                            widths[c - 1] = w;
+                            sum += w;
+                        }
+                        if (okCols && sum > 0)
+                        {
+                            double[] pcts = new double[colCount];
+                            for (int c = 0; c < colCount; c++)
+                            {
+                                pcts[c] = Math.Round((widths[c] / sum) * 100.0, 1);
+                            }
+                            snap.TableColPercents = pcts;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            try
+            {
+                dynamic f = sel.Font;
+                string ea = Convert.ToString(f.NameFarEast) ?? "";
+                string asc = Convert.ToString(f.NameAscii) ?? "";
+                if (ea.Length == 0) ea = Convert.ToString(f.Name) ?? "";
+                if (asc.Length == 0) asc = ea;
+                snap.FontEastAsia = ea;
+                snap.FontAscii = asc;
+                double sz = 0;
+                try { sz = Convert.ToDouble(f.Size); } catch { sz = 0; }
+                if (sz > 0 && sz < 500)
+                {
+                    snap.FontSizePt = sz;
+                    snap.FontSizeLabel = ChineseTypography.PtToChineseLabel(sz);
+                }
+                else
+                {
+                    snap.FontSizeLabel = "混合";
+                }
+                try { snap.Bold = Convert.ToInt32(f.Bold) == -1; } catch { }
+            }
+            catch { }
+
+            try
+            {
+                dynamic pf = sel.ParagraphFormat;
+                int align = Convert.ToInt32(pf.Alignment);
+                snap.AlignmentLabel = align == 1 ? "居中" : align == 2 ? "右对齐" : align == 3 ? "两端" : "左对齐";
+                double flChars = 0;
+                try { flChars = Convert.ToDouble(pf.CharacterUnitFirstLineIndent); } catch { flChars = 0; }
+                snap.FirstLineChars = Math.Round(flChars, 1);
+
+                int rule = Convert.ToInt32(pf.LineSpacingRule);
+                double ls = Convert.ToDouble(pf.LineSpacing);
+                if (rule == WdLineSpaceExactly) snap.LineSpacingLabel = string.Format("固定{0:0.#}磅", ls);
+                else if (rule == WdLineSpaceSingle) snap.LineSpacingLabel = "单倍";
+                else snap.LineSpacingLabel = string.Format("{0:0.##}倍", ls / 12.0);
+            }
+            catch { }
+
+            // Determine SelectionKind
+            string paraText = "";
+            try { paraText = Convert.ToString(sel.Paragraphs[1].Range.Text) ?? ""; } catch { }
+            string trimmedPara = paraText.Replace("\r", "").Replace("\a", "").Trim();
+
+            if (snap.HasImage && snap.TotalCharCount <= 2)
+            {
+                snap.Kind = SelectionKind.Image;
+                snap.KindLabel = "图片";
+            }
+            else if (snap.InTable)
+            {
+                snap.Kind = SelectionKind.Table;
+                snap.KindLabel = "表格";
+            }
+            else if (selLen == 0)
+            {
+                snap.Kind = SelectionKind.Empty;
+                snap.KindLabel = "光标";
+            }
+            else if (snap.ParagraphCount > 1)
+            {
+                snap.Kind = SelectionKind.MultiPara;
+                snap.KindLabel = "多段 (" + snap.ParagraphCount + "段)";
+            }
+            else if (ChineseTypography.LooksLikeHeading(trimmedPara))
+            {
+                snap.Kind = SelectionKind.Heading;
+                snap.KindLabel = "疑似标题";
+            }
+            else
+            {
+                snap.Kind = SelectionKind.Body;
+                snap.KindLabel = "正文";
+            }
+
+            // Diagnostics on selected text, or current paragraph when cursor-only (NOTE: Word returns 1 char for sel.Text when collapsed!)
+            string diagSource = "";
+            if (selLen > 0 && text.Length > 0)
+            {
+                diagSource = text;
+            }
+            else if (paraText.Length > 0 && paraText.Length <= 4000)
+            {
+                diagSource = paraText.EndsWith("\r") ? paraText.Substring(0, paraText.Length - 1) : paraText;
+            }
+
+            if (diagSource.Length > 0 && !snap.InTable && selLen <= 4000)
+            {
+                int fakeIndent = Regex.Matches(diagSource, @"(?:^|\r)(?:[ \t\u3000]{2,})").Count;
+                if (fakeIndent > 0)
+                {
+                    DiagnosticItem d = new DiagnosticItem();
+                    d.Code = "fake_indent";
+                    d.Count = fakeIndent;
+                    d.Message = fakeIndent + "处段首空格缩进";
+                    snap.Diagnostics.Add(d);
+                }
+
+                int multiSpace = Regex.Matches(diagSource, @"[ ]{2,}").Count;
+                if (multiSpace > 0)
+                {
+                    DiagnosticItem d = new DiagnosticItem();
+                    d.Code = "multi_space";
+                    d.Count = multiSpace;
+                    d.Message = multiSpace + "处连续空格";
+                    snap.Diagnostics.Add(d);
+                }
+
+                if (ChineseTypography.CountChineseChars(diagSource) > 0)
+                {
+                    string diagNoUrls = Regex.Replace(diagSource, @"https?://[^\s\u4e00-\u9fff()（）""“”]+|www\.[^\s\u4e00-\u9fff()（）""“”]+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "");
+                    int enPunct = Regex.Matches(diagNoUrls, @"(?<=[\u4e00-\u9fff）”）])[,;:?!]|(?<!\d)[,;:?!](?=[\u4e00-\u9fff])").Count;
+                    if (enPunct > 0)
+                    {
+                        DiagnosticItem d = new DiagnosticItem();
+                        d.Code = "en_punct";
+                        d.Count = enPunct;
+                        d.Message = enPunct + "处中文混用英文标点";
+                        snap.Diagnostics.Add(d);
+                    }
+                }
+
+                int softBreak = Regex.Matches(diagSource, "\v").Count;
+                if (softBreak > 0)
+                {
+                    DiagnosticItem d = new DiagnosticItem();
+                    d.Code = "soft_break";
+                    d.Count = softBreak;
+                    d.Message = softBreak + "处软回车";
+                    snap.Diagnostics.Add(d);
+                }
+            }
+
+            if (snap.HasImage && Math.Abs(snap.FirstLineChars) > 0.1)
+            {
+                DiagnosticItem d = new DiagnosticItem();
+                d.Code = "img_indent";
+                d.Count = 1;
+                d.Message = "图片段落带有首行缩进（会导致视觉偏右）";
+                snap.Diagnostics.Add(d);
+            }
+
+            return snap;
+        }
+
+        public RulerState GetRulerState()
+        {
+            RulerState rs = new RulerState();
+            if (!HasActiveDocument()) return rs;
+
+            dynamic doc = _app.ActiveDocument;
+            dynamic sel = _app.Selection;
+            try
+            {
+                dynamic pf = sel.ParagraphFormat;
+                rs.FirstLineChars = SafeDouble(delegate { return Convert.ToDouble(pf.CharacterUnitFirstLineIndent); }, 0);
+                if (rs.FirstLineChars < 0)
+                {
+                    rs.HangingChars = -rs.FirstLineChars;
+                    rs.FirstLineChars = 0;
+                }
+                rs.LeftChars = SafeDouble(delegate { return Convert.ToDouble(pf.CharacterUnitLeftIndent); }, 0);
+                rs.RightChars = SafeDouble(delegate { return Convert.ToDouble(pf.CharacterUnitRightIndent); }, 0);
+                rs.SpaceBeforePt = SafeDouble(delegate { return Convert.ToDouble(pf.SpaceBefore); }, 0);
+                rs.SpaceAfterPt = SafeDouble(delegate { return Convert.ToDouble(pf.SpaceAfter); }, 0);
+
+                int rule = Convert.ToInt32(pf.LineSpacingRule);
+                double ls = Convert.ToDouble(pf.LineSpacing);
+                if (rule == WdLineSpaceExactly)
+                {
+                    rs.LineSpacingRule = "exact";
+                    rs.LineSpacingValue = Math.Round(ls, 1);
+                }
+                else
+                {
+                    rs.LineSpacingRule = "multiple";
+                    rs.LineSpacingValue = Math.Round(Math.Max(0.5, ls / 12.0), 2);
+                }
+            }
+            catch { }
+
+            try
+            {
+                dynamic ps = doc.PageSetup;
+                rs.TopMarginCm = Math.Round(PtToCm(Convert.ToDouble(ps.TopMargin)), 2);
+                rs.BottomMarginCm = Math.Round(PtToCm(Convert.ToDouble(ps.BottomMargin)), 2);
+                rs.LeftMarginCm = Math.Round(PtToCm(Convert.ToDouble(ps.LeftMargin)), 2);
+                rs.RightMarginCm = Math.Round(PtToCm(Convert.ToDouble(ps.RightMargin)), 2);
+                rs.HeaderDistCm = Math.Round(PtToCm(Convert.ToDouble(ps.HeaderDistance)), 2);
+                rs.FooterDistCm = Math.Round(PtToCm(Convert.ToDouble(ps.FooterDistance)), 2);
+            }
+            catch { }
+
+            try
+            {
+                rs.InTable = IsRangeInTableFast(sel.Range);
+                if (rs.InTable)
+                {
+                    dynamic tbl = sel.Tables[1];
+                    try
+                    {
+                        int count = (int)tbl.Columns.Count;
+                        if (count > 0 && count <= 12)
+                        {
+                            double[] ws = new double[count];
+                            double sum = 0;
+                            bool okCols = true;
+                            for (int i = 1; i <= count; i++)
+                            {
+                                double w = 0;
+                                try { w = Convert.ToDouble(tbl.Columns[i].Width); }
+                                catch { okCols = false; break; }
+                                if (w <= 0) w = 1.0;
+                                ws[i - 1] = w;
+                                sum += w;
+                            }
+                            if (okCols && sum > 0)
+                            {
+                                double[] pcts = new double[count];
+                                for (int i = 0; i < count; i++) pcts[i] = Math.Round((ws[i] / sum) * 100.0, 1);
+                                rs.TableColPercents = pcts;
+                            }
+                        }
+                    }
+                    catch { }
+
+                    try
+                    {
+                        double hh = SafeDouble(delegate { return Convert.ToDouble(tbl.Rows[1].Height); }, CmToPt(0.85));
+                        if (hh > 2 && hh < 400) rs.TableHeaderRowHeightCm = Math.Round(PtToCm(hh), 2);
+                        if ((int)tbl.Rows.Count >= 2)
+                        {
+                            double dh = SafeDouble(delegate { return Convert.ToDouble(tbl.Rows[2].Height); }, CmToPt(0.65));
+                            if (dh > 2 && dh < 400) rs.TableDataRowHeightCm = Math.Round(PtToCm(dh), 2);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (sel.InlineShapes != null && (int)sel.InlineShapes.Count > 0)
+                {
+                    rs.HasImage = true;
+                    rs.ImageWidthCm = Math.Round(PtToCm(Convert.ToDouble(sel.InlineShapes[1].Width)), 2);
+                }
+            }
+            catch { }
+
+            return rs;
+        }
+
+        private double SafeDouble(Func<double> fn, double fallback)
+        {
+            try
+            {
+                double v = fn();
+                if (double.IsNaN(v) || double.IsInfinity(v) || v > 100000 || v < -100000) return fallback;
+                return v;
+            }
+            catch
+            {
+                return fallback;
+            }
+        }
+
+        public void ApplyParagraphIndent(double firstLineChars, double hangingChars, double leftChars, double rightChars)
+        {
+            ExecuteUndoable("调整段落缩进", false, delegate(dynamic doc)
+            {
+                dynamic pf = _app.Selection.ParagraphFormat;
+                pf.CharacterUnitLeftIndent = (float)leftChars;
+                pf.CharacterUnitRightIndent = (float)rightChars;
+                if (hangingChars > 0)
+                {
+                    pf.CharacterUnitFirstLineIndent = (float)(-hangingChars);
+                }
+                else
+                {
+                    pf.CharacterUnitFirstLineIndent = (float)firstLineChars;
+                }
+            });
+        }
+
+        public void ApplyParagraphSpacing(double beforePt, double afterPt, string lineRule, double lineVal)
+        {
+            ExecuteUndoable("调整行距段距", false, delegate(dynamic doc)
+            {
+                dynamic pf = _app.Selection.ParagraphFormat;
+                pf.SpaceBefore = (float)Math.Max(0, beforePt);
+                pf.SpaceAfter = (float)Math.Max(0, afterPt);
+                if (lineRule == "exact")
+                {
+                    pf.LineSpacingRule = WdLineSpaceExactly;
+                    pf.LineSpacing = (float)Math.Max(6, lineVal);
+                }
+                else
+                {
+                    pf.LineSpacingRule = WdLineSpaceMultiple;
+                    pf.LineSpacing = (float)(Math.Max(0.5, lineVal) * 12.0);
+                }
+            });
+        }
+
+        public void SyncCurrentParagraphRulerToSimilar()
+        {
+            ExecuteUndoable("同步标尺到全文同类段落", false, true, delegate(dynamic doc)
+            {
+                dynamic selPf = _app.Selection.ParagraphFormat;
+                string styleName = "";
+                try { styleName = Convert.ToString(_app.Selection.Paragraphs[1].Style.NameLocal); } catch { }
+                float left = (float)selPf.CharacterUnitLeftIndent;
+                float right = (float)selPf.CharacterUnitRightIndent;
+                float first = (float)selPf.CharacterUnitFirstLineIndent;
+                float before = (float)selPf.SpaceBefore;
+                float after = (float)selPf.SpaceAfter;
+                int rule = Convert.ToInt32(selPf.LineSpacingRule);
+                float ls = (float)selPf.LineSpacing;
+
+                foreach (dynamic p in doc.Paragraphs)
+                {
+                    try
+                    {
+                        dynamic r = p.Range;
+                        if (IsRangeInTableFast(r)) continue;
+                        string curStyle = Convert.ToString(p.Style.NameLocal);
+                        if (styleName.Length > 0 && curStyle != styleName) continue;
+                        dynamic pf = r.ParagraphFormat;
+                        pf.CharacterUnitLeftIndent = left;
+                        pf.CharacterUnitRightIndent = right;
+                        pf.CharacterUnitFirstLineIndent = first;
+                        pf.SpaceBefore = before;
+                        pf.SpaceAfter = after;
+                        pf.LineSpacingRule = rule;
+                        pf.LineSpacing = ls;
+                    }
+                    catch { }
+                }
+            });
+        }
+
+        public void ApplyPageMarginsCm(double top, double bottom, double left, double right, double headerCm, double footerCm)
+        {
+            ExecuteUndoable("设置页边距", false, delegate(dynamic doc)
+            {
+                dynamic ps = doc.PageSetup;
+                ps.TopMargin = (float)CmToPt(top);
+                ps.BottomMargin = (float)CmToPt(bottom);
+                ps.LeftMargin = (float)CmToPt(left);
+                ps.RightMargin = (float)CmToPt(right);
+                ps.HeaderDistance = (float)CmToPt(headerCm);
+                ps.FooterDistance = (float)CmToPt(footerCm);
+            });
+        }
+
+        public void ApplyTableColumnPercents(double[] percents)
+        {
+            if (percents == null || percents.Length == 0) return;
+            ExecuteUndoable("调整表格列宽", false, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                if (!(bool)sel.Information(WdWithInTable)) throw new InvalidOperationException("请先将光标放入表格中。");
+                dynamic tbl = sel.Tables[1];
+                int colCount = (int)tbl.Columns.Count;
+                if (percents.Length != colCount) return;
+
+                double sumPct = 0;
+                for (int i = 0; i < percents.Length; i++) sumPct += Math.Max(3.0, percents[i]);
+
+                dynamic ps = doc.PageSetup;
+                double usableWidthPt = Convert.ToDouble(ps.PageWidth) - Convert.ToDouble(ps.LeftMargin) - Convert.ToDouble(ps.RightMargin);
+                if (usableWidthPt <= 100) usableWidthPt = CmToPt(15.0);
+
+                tbl.AllowAutoFit = false;
+                for (int i = 0; i < colCount; i++)
+                {
+                    double w = usableWidthPt * (Math.Max(3.0, percents[i]) / sumPct);
+                    try { tbl.Columns[i + 1].SetWidth((float)w, 0); }
+                    catch { tbl.Columns[i + 1].Width = (float)w; }
+                }
+            });
+        }
+
+        public void ApplySelectedImageWidthCm(double widthCm, bool centerAndClearIndent)
+        {
+            ExecuteUndoable("调整图片尺寸", false, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                if (sel.InlineShapes == null || (int)sel.InlineShapes.Count == 0)
+                {
+                    throw new InvalidOperationException("请先选中一张图片。");
+                }
+                for (int i = 1; i <= (int)sel.InlineShapes.Count; i++)
+                {
+                    dynamic shape = sel.InlineShapes[i];
+                    shape.LockAspectRatio = -1; // msoTrue
+                    shape.Width = (float)CmToPt(Math.Max(1.0, widthCm));
+                    if (centerAndClearIndent)
+                    {
+                        dynamic pf = shape.Range.ParagraphFormat;
+                        pf.CharacterUnitFirstLineIndent = 0f;
+                        pf.FirstLineIndent = 0f;
+                        pf.CharacterUnitLeftIndent = 0f;
+                        pf.Alignment = WdAlignCenter;
+                    }
+                }
+            });
+        }
+
+        public void TransformSelectedText(string label, Func<string, string> transform, bool track)
+        {
+            ExecuteUndoable(label, track, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                int selStart = Convert.ToInt32(sel.Start);
+                int selEnd = Convert.ToInt32(sel.End);
+                string raw = Convert.ToString(sel.Text) ?? "";
+                if (raw.Length == 0 || selEnd <= selStart)
+                {
+                    throw new InvalidOperationException("请先选中需要处理的文字。");
+                }
+                if (raw.EndsWith("\r") && selEnd > selStart)
+                {
+                    // CRITICAL: Exclude trailing paragraph mark from range so Word never merges with/inherits the next paragraph's style
+                    dynamic editRange = doc.Range(selStart, selEnd - 1);
+                    string input = raw.Substring(0, raw.Length - 1);
+                    string output = transform(input);
+                    if (output.EndsWith("\r")) output = output.Substring(0, output.Length - 1);
+                    editRange.Text = output;
+                }
+                else
+                {
+                    sel.Text = transform(raw);
+                }
+            });
+        }
+
+        public void FixDiagnosticsOnSelection(bool track)
+        {
+            ExecuteUndoable("一键修复选区问题", track, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                bool hasImg = false;
+                try { hasImg = sel.InlineShapes != null && (int)sel.InlineShapes.Count > 0; } catch { }
+                if (hasImg)
+                {
+                    for (int i = 1; i <= (int)sel.InlineShapes.Count; i++)
+                    {
+                        dynamic pf = sel.InlineShapes[i].Range.ParagraphFormat;
+                        pf.CharacterUnitFirstLineIndent = 0f;
+                        pf.FirstLineIndent = 0f;
+                        pf.Alignment = WdAlignCenter;
+                    }
+                }
+
+                int selStart = Convert.ToInt32(sel.Start);
+                int selEnd = Convert.ToInt32(sel.End);
+                int editStart = selStart;
+                int editEnd = selEnd;
+
+                if (selEnd <= selStart)
+                {
+                    // Cursor-only: repair the current paragraph, excluding its trailing paragraph mark
+                    try
+                    {
+                        dynamic curP = sel.Paragraphs[1];
+                        int pStart = Convert.ToInt32(curP.Range.Start);
+                        int pEnd = Convert.ToInt32(curP.Range.End);
+                        editStart = pStart;
+                        editEnd = Math.Max(pStart, pEnd - 1);
+                    }
+                    catch { return; }
+                }
+                else
+                {
+                    string rawSel = Convert.ToString(sel.Text) ?? "";
+                    if (rawSel.EndsWith("\r"))
+                    {
+                        // CRITICAL: Exclude trailing paragraph mark so this paragraph keeps its own style/indent/KeepWithNext
+                        editEnd = Math.Max(selStart, selEnd - 1);
+                    }
+                }
+
+                if (editEnd <= editStart) return;
+                dynamic editRange = doc.Range(editStart, editEnd);
+                if (IsRangeInTableFast(editRange)) return;
+
+                string core = Convert.ToString(editRange.Text) ?? "";
+                if (core.Replace("\r", "").Trim().Length > 0)
+                {
+                    bool hadFakeIndent = Regex.IsMatch(core, @"(?:^|\r)[ \t\u3000]{2,}");
+                    string cleaned = ChineseTypography.CleanSpacesAndBlankLines(core);
+                    cleaned = ChineseTypography.NormalizeChinesePunctuation(cleaned);
+                    editRange.Text = cleaned;
+                    if (hadFakeIndent)
+                    {
+                        editRange.ParagraphFormat.CharacterUnitFirstLineIndent = 2.0f;
+                    }
+                }
+            });
+        }
+
+        public void ApplyDualFontToSelection(string eastAsia, string ascii, double? sizePt, bool? bold, bool track)
+        {
+            ExecuteUndoable("设置中西文字体", track, delegate(dynamic doc)
+            {
+                dynamic f = _app.Selection.Font;
+                if (!string.IsNullOrEmpty(eastAsia)) f.NameFarEast = eastAsia;
+                if (!string.IsNullOrEmpty(ascii))
+                {
+                    f.NameAscii = ascii;
+                    f.NameOther = ascii;
+                }
+                if (sizePt.HasValue && sizePt.Value > 0) f.Size = (float)sizePt.Value;
+                if (bold.HasValue) f.Bold = bold.Value ? -1 : 0;
+            });
+        }
+
+        private void ApplyStyleSpecToRange(dynamic range, StyleRuleSpec spec)
+        {
+            if (spec == null) return;
+            dynamic f = range.Font;
+            if (!string.IsNullOrEmpty(spec.FontEastAsia)) f.NameFarEast = spec.FontEastAsia;
+            if (!string.IsNullOrEmpty(spec.FontAscii))
+            {
+                f.NameAscii = spec.FontAscii;
+                f.NameOther = spec.FontAscii;
+            }
+            if (spec.FontSizePt > 0) f.Size = (float)spec.FontSizePt;
+            f.Bold = spec.Bold ? -1 : 0;
+            f.Italic = spec.Italic ? -1 : 0;
+
+            dynamic pf = range.ParagraphFormat;
+            pf.Alignment = spec.Alignment;
+            pf.SpaceBefore = (float)Math.Max(0, spec.SpaceBeforePt);
+            pf.SpaceAfter = (float)Math.Max(0, spec.SpaceAfterPt);
+            if (spec.LineSpacingRule == "exact")
+            {
+                pf.LineSpacingRule = WdLineSpaceExactly;
+                pf.LineSpacing = (float)Math.Max(6, spec.LineSpacingValue);
+            }
+            else
+            {
+                pf.LineSpacingRule = WdLineSpaceMultiple;
+                pf.LineSpacing = (float)(Math.Max(0.5, spec.LineSpacingValue) * 12.0);
+            }
+            // Explicitly clear ALL prior indent fields so Word never retains leftover indentation
+            pf.LeftIndent = 0f;
+            pf.RightIndent = 0f;
+            pf.FirstLineIndent = 0f;
+            pf.CharacterUnitLeftIndent = 0f;
+            pf.CharacterUnitRightIndent = 0f;
+            if (spec.HangingChars > 0)
+            {
+                pf.CharacterUnitLeftIndent = (float)spec.HangingChars;
+                pf.CharacterUnitFirstLineIndent = (float)(-spec.HangingChars);
+            }
+            else
+            {
+                pf.CharacterUnitFirstLineIndent = (float)spec.FirstLineChars;
+            }
+        }
+
+        private void SyncBuiltinStyle(dynamic doc, int styleConst, StyleRuleSpec spec)
+        {
+            if (spec == null) return;
+            try
+            {
+                dynamic st = doc.Styles[styleConst];
+                dynamic f = st.Font;
+                if (!string.IsNullOrEmpty(spec.FontEastAsia)) f.NameFarEast = spec.FontEastAsia;
+                if (!string.IsNullOrEmpty(spec.FontAscii))
+                {
+                    f.NameAscii = spec.FontAscii;
+                    f.NameOther = spec.FontAscii;
+                }
+                if (spec.FontSizePt > 0) f.Size = (float)spec.FontSizePt;
+                f.Bold = spec.Bold ? -1 : 0;
+                f.Italic = spec.Italic ? -1 : 0;
+
+                dynamic pf = st.ParagraphFormat;
+                pf.Alignment = spec.Alignment;
+                pf.SpaceBefore = (float)Math.Max(0, spec.SpaceBeforePt);
+                pf.SpaceAfter = (float)Math.Max(0, spec.SpaceAfterPt);
+                if (spec.LineSpacingRule == "exact")
+                {
+                    pf.LineSpacingRule = WdLineSpaceExactly;
+                    pf.LineSpacing = (float)Math.Max(6, spec.LineSpacingValue);
+                }
+                else
+                {
+                    pf.LineSpacingRule = WdLineSpaceMultiple;
+                    pf.LineSpacing = (float)(Math.Max(0.5, spec.LineSpacingValue) * 12.0);
+                }
+                pf.LeftIndent = 0f;
+                pf.RightIndent = 0f;
+                pf.FirstLineIndent = 0f;
+                pf.CharacterUnitLeftIndent = 0f;
+                pf.CharacterUnitRightIndent = 0f;
+                if (spec.HangingChars > 0)
+                {
+                    pf.CharacterUnitLeftIndent = (float)spec.HangingChars;
+                    pf.CharacterUnitFirstLineIndent = (float)(-spec.HangingChars);
+                }
+                else
+                {
+                    pf.CharacterUnitFirstLineIndent = (float)spec.FirstLineChars;
+                }
+            }
+            catch { }
+        }
+
+        private int GetHeadingLevelFromParagraph(dynamic p, string trimmedText)
+        {
+            try
+            {
+                int ol = Convert.ToInt32(p.OutlineLevel);
+                if (ol >= 1 && ol <= 3) return ol;
+            }
+            catch { }
+            try
+            {
+                string st = (Convert.ToString(p.Style.NameLocal) ?? "").Trim().ToLowerInvariant();
+                if (st == "heading 1" || st == "标题 1" || st == "标题1") return 1;
+                if (st == "heading 2" || st == "标题 2" || st == "标题2") return 2;
+                if (st == "heading 3" || st == "标题 3" || st == "标题3") return 3;
+            }
+            catch { }
+            return ChineseTypography.DetectHeadingLevel(trimmedText);
+        }
+
+        private int GetExplicitHeadingLevel(dynamic p)
+        {
+            try
+            {
+                int ol = Convert.ToInt32(p.OutlineLevel);
+                if (ol >= 1 && ol <= 3) return ol;
+                if (ol == 10) return 0; // wdOutlineLevelBodyText — skip slow Style.NameLocal COM call
+            }
+            catch { }
+            try
+            {
+                string st = (Convert.ToString(p.Style.NameLocal) ?? "").Trim().ToLowerInvariant();
+                if (st == "heading 1" || st == "标题 1" || st == "标题1") return 1;
+                if (st == "heading 2" || st == "标题 2" || st == "标题2") return 2;
+                if (st == "heading 3" || st == "标题 3" || st == "标题3") return 3;
+            }
+            catch { }
+            return 0;
+        }
+
+        private class FoundParagraphInfo
+        {
+            public int RangeStart;
+            public int Level; // 0=title, 1..3=heading, 101=figure, 102=table
+            public string Text;
+            public dynamic Paragraph;
+            public dynamic Range;
+        }
+
+        private List<FoundParagraphInfo> FindExplicitHeadingsFast(dynamic doc)
+        {
+            List<FoundParagraphInfo> results = new List<FoundParagraphInfo>();
+            int docEnd = 0;
+            try { docEnd = Convert.ToInt32(doc.Content.End); } catch { return results; }
+            if (docEnd <= 1) return results;
+
+            HashSet<int> seenStarts = new HashSet<int>();
+            for (int ol = 1; ol <= 3; ol++)
+            {
+                try
+                {
+                    dynamic r = doc.Range(0, docEnd);
+                    dynamic f = r.Find;
+                    f.ClearFormatting();
+                    f.Text = "";
+                    f.Forward = true;
+                    f.Wrap = 0; // wdFindStop
+                    f.Format = true;
+                    f.ParagraphFormat.OutlineLevel = ol;
+
+                    int lastEnd = -1;
+                    while ((bool)f.Execute())
+                    {
+                        try
+                        {
+                            foreach (dynamic mp in r.Paragraphs)
+                            {
+                                dynamic mpr = mp.Range;
+                                string rawText = Convert.ToString(mpr.Text) ?? "";
+                                if (rawText.IndexOf('\a') >= 0) continue;
+                                if (IsRangeInTableFast(mpr)) continue;
+                                string t = rawText.Replace("\r", "").Trim();
+                                if (t.Length == 0) continue;
+                                int rs = Convert.ToInt32(mpr.Start);
+                                if (seenStarts.Add(rs))
+                                {
+                                    FoundParagraphInfo info = new FoundParagraphInfo();
+                                    info.RangeStart = rs;
+                                    info.Level = ol;
+                                    info.Text = t;
+                                    info.Paragraph = mp;
+                                    info.Range = mpr;
+                                    results.Add(info);
+                                }
+                            }
+                        }
+                        catch { }
+
+                        int nextStart = Convert.ToInt32(r.End);
+                        if (nextStart <= lastEnd || nextStart >= docEnd - 1) break;
+                        lastEnd = nextStart;
+                        r.SetRange(nextStart, docEnd);
+                    }
+                }
+                catch { }
+            }
+
+            results.Sort(delegate(FoundParagraphInfo a, FoundParagraphInfo b)
+            {
+                return a.RangeStart.CompareTo(b.RangeStart);
+            });
+            return results;
+        }
+
+        private List<string> ExtractCleanNonTableLines(dynamic doc, out int nonEmptyCount)
+        {
+            List<string> lines = new List<string>();
+            nonEmptyCount = 0;
+            string fullText = "";
+            try { fullText = Convert.ToString(doc.Content.Text) ?? ""; } catch { return lines; }
+            string[] parts = fullText.Split('\r');
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string raw = parts[i];
+                if (raw.Length == 0 || raw.IndexOf('\a') >= 0 || raw.IndexOf('\u0001') >= 0) continue;
+                string trimmed = raw.Trim();
+                if (trimmed.Length == 0) continue;
+                lines.Add(trimmed);
+            }
+            nonEmptyCount = lines.Count;
+            return lines;
+        }
+
+        private static string BuildSafeFindQuery(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            // Truncate before any control character (< 32) so Word Find never fails
+            int ctrlIdx = -1;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] < 32) { ctrlIdx = i; break; }
+            }
+            string clean = ctrlIdx >= 0 ? text.Substring(0, ctrlIdx).Trim() : text;
+            if (clean.Length == 0) return "";
+            string query = clean.Replace("^", "^^");
+            if (query.Length > 200)
+            {
+                query = query.Substring(0, 200);
+                // Avoid cutting a "^^" escape pair in half
+                int trailingCarets = 0;
+                for (int i = query.Length - 1; i >= 0 && query[i] == '^'; i--) trailingCarets++;
+                if ((trailingCarets % 2) == 1) query = query.Substring(0, query.Length - 1);
+            }
+            return query;
+        }
+
+        private List<FoundParagraphInfo> LocateCandidateLinesFast(dynamic doc, List<KeyValuePair<int, string>> orderedCandidates)
+        {
+            List<FoundParagraphInfo> matched = new List<FoundParagraphInfo>();
+            if (orderedCandidates == null || orderedCandidates.Count == 0) return matched;
+            int docEnd = 0;
+            try { docEnd = Convert.ToInt32(doc.Content.End); } catch { return matched; }
+            if (docEnd <= 1) return matched;
+
+            int searchStart = 0;
+            for (int i = 0; i < orderedCandidates.Count; i++)
+            {
+                int tag = orderedCandidates[i].Key;
+                string cand = orderedCandidates[i].Value;
+                if (string.IsNullOrEmpty(cand) || searchStart >= docEnd - 1) continue;
+                string query = BuildSafeFindQuery(cand);
+                if (query.Length == 0) continue;
+
+                try
+                {
+                    dynamic fr = doc.Range(searchStart, docEnd);
+                    dynamic f = fr.Find;
+                    f.ClearFormatting();
+                    f.Text = query;
+                    f.Forward = true;
+                    f.Wrap = 0; // wdFindStop
+                    f.Format = false;
+                    f.MatchWildcards = false;
+                    f.MatchCase = true;
+
+                    int guardLastEnd = -1;
+                    while ((bool)f.Execute())
+                    {
+                        int fEnd = Convert.ToInt32(fr.End);
+                        dynamic mp = fr.Paragraphs[1];
+                        dynamic mpr = mp.Range;
+                        string pt = (Convert.ToString(mpr.Text) ?? "").Replace("\r", "").Trim();
+                        if (pt == cand && !IsRangeInTableFast(mpr))
+                        {
+                            FoundParagraphInfo info = new FoundParagraphInfo();
+                            info.RangeStart = Convert.ToInt32(mpr.Start);
+                            info.Level = tag;
+                            info.Text = pt;
+                            info.Paragraph = mp;
+                            info.Range = mpr;
+                            matched.Add(info);
+                            searchStart = Convert.ToInt32(mpr.End);
+                            break;
+                        }
+                        if (fEnd <= guardLastEnd || fEnd >= docEnd - 1) break;
+                        guardLastEnd = fEnd;
+                        fr.SetRange(fEnd, docEnd);
+                    }
+                }
+                catch { }
+            }
+            return matched;
+        }
+
+        private void RenumberDocumentHeadingsInternal(dynamic doc)
+        {
+            List<FoundParagraphInfo> found = FindExplicitHeadingsFast(doc);
+            if (found.Count == 0) return;
+
+            List<dynamic> headingParas = new List<dynamic>();
+            List<KeyValuePair<int, string>> entries = new List<KeyValuePair<int, string>>();
+            for (int i = 0; i < found.Count; i++)
+            {
+                headingParas.Add(found[i].Paragraph);
+                entries.Add(new KeyValuePair<int, string>(found[i].Level, found[i].Text));
+            }
+            ApplyRenumberedEntries(doc, headingParas, entries);
+        }
+
+        private void ApplyRenumberedEntries(dynamic doc, List<dynamic> headingParas, List<KeyValuePair<int, string>> entries)
+        {
+            List<string> updated = ChineseTypography.ComputeRenumberedHeadings(entries);
+            for (int i = 0; i < headingParas.Count; i++)
+            {
+                try
+                {
+                    dynamic p = headingParas[i];
+                    dynamic r = p.Range;
+                    string curText = (Convert.ToString(r.Text) ?? "").Replace("\r", "").Trim();
+                    if (curText != updated[i])
+                    {
+                        int endPos = Convert.ToInt32(r.End) - 1;
+                        int startPos = Convert.ToInt32(r.Start);
+                        if (endPos >= startPos)
+                        {
+                            doc.Range(startPos, endPos).Text = updated[i];
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        public void SetSelectedParagraphAsHeading(int level, DocumentTemplate activeTpl, bool preserveFormat, bool track)
+        {
+            ExecuteUndoable(level == 0 ? "设为正文" : ("设为标题 " + level), track, true, delegate(dynamic doc)
+            {
+                DocumentTemplate tpl = activeTpl ?? TemplateParser.GetBuiltInTemplates()[0];
+                foreach (dynamic p in _app.Selection.Paragraphs)
+                {
+                    ApplyHeadingLevelToParagraph(doc, p, level, tpl, preserveFormat);
+                }
+                RenumberDocumentHeadingsInternal(doc);
+            });
+        }
+
+        public void SetParagraphAsHeadingByRangeStart(int rangeStart, int level, DocumentTemplate activeTpl, bool preserveFormat, bool track)
+        {
+            ExecuteUndoable(level == 0 ? "改为正文" : ("改为标题 " + level), track, true, delegate(dynamic doc)
+            {
+                dynamic p = GetParagraphAtRangeStart(doc, rangeStart);
+                DocumentTemplate tpl = activeTpl ?? TemplateParser.GetBuiltInTemplates()[0];
+                ApplyHeadingLevelToParagraph(doc, p, level, tpl, preserveFormat);
+                RenumberDocumentHeadingsInternal(doc);
+            });
+        }
+
+        public void SetParagraphAsHeadingByIndex(int paragraphIndex, int level, DocumentTemplate activeTpl, bool preserveFormat, bool track)
+        {
+            ExecuteUndoable(level == 0 ? "改为正文" : ("改为标题 " + level), track, true, delegate(dynamic doc)
+            {
+                if (paragraphIndex < 1 || paragraphIndex > (int)doc.Paragraphs.Count) return;
+                DocumentTemplate tpl = activeTpl ?? TemplateParser.GetBuiltInTemplates()[0];
+                ApplyHeadingLevelToParagraph(doc, doc.Paragraphs[paragraphIndex], level, tpl, preserveFormat);
+                RenumberDocumentHeadingsInternal(doc);
+            });
+        }
+
+        private void ApplyHeadingLevelToParagraph(dynamic doc, dynamic p, int level, DocumentTemplate activeTpl, bool preserveFormat)
+        {
+            dynamic r = p.Range;
+            string raw = (Convert.ToString(r.Text) ?? "").Replace("\r", "").Trim();
+            if (level == 0)
+            {
+                string stripped = ChineseTypography.StripHeadingPrefix(raw);
+                if (stripped.Length > 0 && stripped != raw)
+                {
+                    doc.Range(Convert.ToInt32(r.Start), Convert.ToInt32(r.End) - 1).Text = stripped;
+                }
+                if (preserveFormat)
+                {
+                    p.OutlineLevel = 10; // wdOutlineLevelBodyText
+                    return;
+                }
+                DocumentTemplate bodyTpl = activeTpl ?? TemplateParser.GetBuiltInTemplates()[0];
+                p.Style = doc.Styles[WdStyleNormal];
+                ApplyStyleSpecToRange(p.Range, bodyTpl.Body);
+                return;
+            }
+
+            if (preserveFormat)
+            {
+                p.OutlineLevel = (level >= 1 && level <= 3) ? level : 10;
+                return;
+            }
+
+            DocumentTemplate tpl = activeTpl ?? TemplateParser.GetBuiltInTemplates()[0];
+            if (level == 1)
+            {
+                p.Style = doc.Styles[WdStyleHeading1];
+                ApplyStyleSpecToRange(p.Range, tpl.Heading1);
+            }
+            else if (level == 2)
+            {
+                p.Style = doc.Styles[WdStyleHeading2];
+                ApplyStyleSpecToRange(p.Range, tpl.Heading2);
+            }
+            else
+            {
+                p.Style = doc.Styles[WdStyleHeading3];
+                ApplyStyleSpecToRange(p.Range, tpl.Heading3);
+            }
+        }
+
+        public int RenumberAllHeadings(bool track)
+        {
+            int count = 0;
+            ExecuteUndoable("重排全文标题编号", track, true, delegate(dynamic doc)
+            {
+                int totalNonEmpty;
+                List<string> lines = ExtractCleanNonTableLines(doc, out totalNonEmpty);
+                List<KeyValuePair<int, string>> candidates = new List<KeyValuePair<int, string>>();
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    string line = lines[i];
+                    if (line.Length > 100) continue;
+                    int detected = ChineseTypography.DetectHeadingLevel(line);
+                    if (detected > 0)
+                    {
+                        candidates.Add(new KeyValuePair<int, string>(detected >= 3 ? 3 : detected, line));
+                    }
+                }
+
+                List<FoundParagraphInfo> fakeFound = LocateCandidateLinesFast(doc, candidates);
+                for (int i = 0; i < fakeFound.Count; i++)
+                {
+                    try
+                    {
+                        dynamic p = fakeFound[i].Paragraph;
+                        if (GetExplicitHeadingLevel(p) == 0)
+                        {
+                            int lvl = fakeFound[i].Level;
+                            if (lvl == 1) p.Style = doc.Styles[WdStyleHeading1];
+                            else if (lvl == 2) p.Style = doc.Styles[WdStyleHeading2];
+                            else p.Style = doc.Styles[WdStyleHeading3];
+                        }
+                    }
+                    catch { }
+                }
+
+                List<FoundParagraphInfo> allHeadings = FindExplicitHeadingsFast(doc);
+                List<dynamic> headingParas = new List<dynamic>();
+                List<KeyValuePair<int, string>> entries = new List<KeyValuePair<int, string>>();
+                for (int i = 0; i < allHeadings.Count; i++)
+                {
+                    headingParas.Add(allHeadings[i].Paragraph);
+                    entries.Add(new KeyValuePair<int, string>(allHeadings[i].Level, allHeadings[i].Text));
+                }
+                ApplyRenumberedEntries(doc, headingParas, entries);
+                count = allHeadings.Count;
+            });
+            return count;
+        }
+
+        public List<NavOutlineItem> ScanDocumentOutline()
+        {
+            List<NavOutlineItem> items = new List<NavOutlineItem>();
+            if (!HasActiveDocument()) return items;
+            dynamic doc = _app.ActiveDocument;
+
+            Dictionary<int, NavOutlineItem> byStart = new Dictionary<int, NavOutlineItem>();
+            List<FoundParagraphInfo> explicitHeadings = FindExplicitHeadingsFast(doc);
+            for (int i = 0; i < explicitHeadings.Count && byStart.Count < 500; i++)
+            {
+                FoundParagraphInfo h = explicitHeadings[i];
+                NavOutlineItem hi = new NavOutlineItem();
+                hi.ParagraphIndex = i + 1;
+                hi.RangeStart = h.RangeStart;
+                hi.Kind = "h" + h.Level;
+                hi.Level = h.Level;
+                hi.DisplayText = h.Text;
+                hi.StyleName = "标题 " + h.Level;
+                byStart[h.RangeStart] = hi;
+            }
+
+            int totalNonEmpty;
+            List<string> lines = ExtractCleanNonTableLines(doc, out totalNonEmpty);
+            List<KeyValuePair<int, string>> candidates = new List<KeyValuePair<int, string>>();
+            bool firstTitleCandidateAdded = false;
+
+            for (int i = 0; i < lines.Count && candidates.Count < 500; i++)
+            {
+                string t = lines[i];
+                if (!firstTitleCandidateAdded && i < 5 && t.Length <= 80 && !t.EndsWith("。"))
+                {
+                    firstTitleCandidateAdded = true;
+                    candidates.Add(new KeyValuePair<int, string>(0, t));
+                    continue;
+                }
+                if (t.Length > 100) continue;
+                if (t[0] == '图' && Regex.IsMatch(t, @"^图\s*\d+"))
+                {
+                    candidates.Add(new KeyValuePair<int, string>(101, t));
+                    continue;
+                }
+                if (t[0] == '表' && Regex.IsMatch(t, @"^表\s*\d+"))
+                {
+                    candidates.Add(new KeyValuePair<int, string>(102, t));
+                    continue;
+                }
+                int lvl = ChineseTypography.DetectHeadingLevel(t);
+                if (lvl > 0)
+                {
+                    candidates.Add(new KeyValuePair<int, string>(lvl >= 3 ? 3 : lvl, t));
+                }
+            }
+
+            List<FoundParagraphInfo> foundCands = LocateCandidateLinesFast(doc, candidates);
+            for (int i = 0; i < foundCands.Count; i++)
+            {
+                FoundParagraphInfo fc = foundCands[i];
+                if (byStart.ContainsKey(fc.RangeStart)) continue; // explicit headings take priority
+                if (byStart.Count >= 500) break;
+                NavOutlineItem ni = new NavOutlineItem();
+                ni.ParagraphIndex = i + 1;
+                ni.RangeStart = fc.RangeStart;
+                ni.DisplayText = fc.Text;
+                if (fc.Level == 0)
+                {
+                    ni.Kind = "title";
+                    ni.Level = 0;
+                    ni.StyleName = "标题";
+                }
+                else if (fc.Level == 101)
+                {
+                    ni.Kind = "figure";
+                    ni.Level = 0;
+                    ni.StyleName = "图题";
+                }
+                else if (fc.Level == 102)
+                {
+                    ni.Kind = "table";
+                    ni.Level = 0;
+                    ni.StyleName = "表题";
+                }
+                else
+                {
+                    ni.Kind = "h" + fc.Level;
+                    ni.Level = fc.Level;
+                    ni.StyleName = "标题 " + fc.Level;
+                }
+                byStart[fc.RangeStart] = ni;
+            }
+
+            items.AddRange(byStart.Values);
+            items.Sort(delegate(NavOutlineItem a, NavOutlineItem b)
+            {
+                return a.RangeStart.CompareTo(b.RangeStart);
+            });
+            if (items.Count > 500) items.RemoveRange(500, items.Count - 500);
+            return items;
+        }
+
+        public int ApplyStyleToRangeStart(int rangeStart, StyleRuleSpec spec, bool applyToSameKind, bool track)
+        {
+            int count = 0;
+            ExecuteUndoable(applyToSameKind ? "批量修改同级格式" : "修改选中部分格式", track, applyToSameKind, delegate(dynamic doc)
+            {
+                dynamic targetPara = GetParagraphAtRangeStart(doc, rangeStart);
+                dynamic targetRange = targetPara.Range;
+                if (!applyToSameKind)
+                {
+                    ApplyStyleSpecToRange(targetRange, spec);
+                    count = 1;
+                    return;
+                }
+
+                string targetText = (Convert.ToString(targetRange.Text) ?? "").Replace("\r", "").Trim();
+                int targetLvl = GetHeadingLevelFromParagraph(targetPara, targetText);
+                bool targetIsFig = Regex.IsMatch(targetText, @"^图\s*\d+");
+                bool targetIsTbl = Regex.IsMatch(targetText, @"^表\s*\d+");
+                int targetStart = Convert.ToInt32(targetRange.Start);
+
+                foreach (dynamic p in doc.Paragraphs)
+                {
+                    try
+                    {
+                        int ol = 10;
+                        try { ol = Convert.ToInt32(p.OutlineLevel); } catch { }
+                        dynamic r = p.Range;
+                        string rawText = Convert.ToString(r.Text) ?? "";
+                        if (rawText.Length == 0 || rawText.IndexOf('\a') >= 0) continue;
+                        if ((targetLvl > 0 || targetIsFig || targetIsTbl) && ol == 10 && rawText.Length > 100) continue;
+                        if (IsRangeInTableFast(r)) continue;
+
+                        string t = rawText.Replace("\r", "").Trim();
+                        if (t.Length == 0) continue;
+                        bool match = false;
+                        if (targetIsFig && t[0] == '图' && Regex.IsMatch(t, @"^图\s*\d+")) match = true;
+                        else if (targetIsTbl && t[0] == '表' && Regex.IsMatch(t, @"^表\s*\d+")) match = true;
+                        else if (targetLvl > 0 && GetHeadingLevelFromParagraph(p, t) == targetLvl) match = true;
+                        else if (Convert.ToInt32(r.Start) == targetStart) match = true;
+
+                        if (match)
+                        {
+                            ApplyStyleSpecToRange(r, spec);
+                            count++;
+                        }
+                    }
+                    catch { }
+                }
+            });
+            return count;
+        }
+
+        public int ApplyStyleToParagraphIndex(int paragraphIndex, StyleRuleSpec spec, bool applyToSameKind, bool track)
+        {
+            if (!HasActiveDocument()) return 0;
+            dynamic doc = _app.ActiveDocument;
+            if (paragraphIndex < 1 || paragraphIndex > (int)doc.Paragraphs.Count) return 0;
+            int rs = Convert.ToInt32(doc.Paragraphs[paragraphIndex].Range.Start);
+            return ApplyStyleToRangeStart(rs, spec, applyToSameKind, track);
+        }
+
+        public void ApplyStyleRuleToSelection(StyleRuleSpec spec, bool track)
+        {
+            ExecuteUndoable("套用段落格式", track, delegate(dynamic doc)
+            {
+                ApplyStyleSpecToRange(_app.Selection.Paragraphs.Count > 0 ? _app.Selection.Range : _app.Selection, spec);
+            });
+        }
+
+        public CustomQuickStyle CaptureSelectionAsStyle(string name)
+        {
+            if (!HasActiveDocument()) throw new InvalidOperationException("当前没有打开的 Word 文档。");
+            dynamic sel = _app.Selection;
+            StyleRuleSpec spec = new StyleRuleSpec();
+            try
+            {
+                dynamic f = sel.Font;
+                string ea = Convert.ToString(f.NameFarEast);
+                string asc = Convert.ToString(f.NameAscii);
+                if (!string.IsNullOrEmpty(ea)) spec.FontEastAsia = ea;
+                if (!string.IsNullOrEmpty(asc)) spec.FontAscii = asc;
+                double sz = SafeDouble(delegate { return Convert.ToDouble(f.Size); }, 12.0);
+                if (sz > 0 && sz < 400) spec.FontSizePt = sz;
+                try { spec.Bold = Convert.ToInt32(f.Bold) == -1; } catch { }
+                try { spec.Italic = Convert.ToInt32(f.Italic) == -1; } catch { }
+            }
+            catch { }
+
+            try
+            {
+                dynamic pf = sel.ParagraphFormat;
+                spec.Alignment = Convert.ToInt32(pf.Alignment);
+                spec.SpaceBeforePt = SafeDouble(delegate { return Convert.ToDouble(pf.SpaceBefore); }, 0);
+                spec.SpaceAfterPt = SafeDouble(delegate { return Convert.ToDouble(pf.SpaceAfter); }, 0);
+                int rule = Convert.ToInt32(pf.LineSpacingRule);
+                double ls = SafeDouble(delegate { return Convert.ToDouble(pf.LineSpacing); }, 18);
+                if (rule == WdLineSpaceExactly)
+                {
+                    spec.LineSpacingRule = "exact";
+                    spec.LineSpacingValue = ls;
+                }
+                else
+                {
+                    spec.LineSpacingRule = "multiple";
+                    spec.LineSpacingValue = Math.Round(ls / 12.0, 2);
+                }
+                double fl = SafeDouble(delegate { return Convert.ToDouble(pf.CharacterUnitFirstLineIndent); }, 0);
+                if (fl < 0) spec.HangingChars = -fl;
+                else spec.FirstLineChars = fl;
+            }
+            catch { }
+
+            CustomQuickStyle style = new CustomQuickStyle();
+            style.Name = string.IsNullOrEmpty(name) ? "自定义样式" : name;
+            style.Spec = spec;
+            return style;
+        }
+
+        public int SyncSelectedHeadingToAllSameLevel(bool track)
+        {
+            int updated = 0;
+            ExecuteUndoable("同步同级标题格式", track, true, delegate(dynamic doc)
+            {
+                dynamic curPara = _app.Selection.Paragraphs[1];
+                string curText = (Convert.ToString(curPara.Range.Text) ?? "").Trim();
+                int targetLevel = GetHeadingLevelFromParagraph(curPara, curText);
+                string curStyle = "";
+                try { curStyle = Convert.ToString(curPara.Style.NameLocal); } catch { }
+
+                StyleRuleSpec captured = CaptureSelectionAsStyle("temp").Spec;
+                foreach (dynamic p in doc.Paragraphs)
+                {
+                    try
+                    {
+                        dynamic r = p.Range;
+                        string rawText = Convert.ToString(r.Text) ?? "";
+                        if (rawText.Length == 0 || rawText.Length > 100 || rawText.IndexOf('\a') >= 0) continue;
+                        if (IsRangeInTableFast(r)) continue;
+                        string t = rawText.Replace("\r", "").Trim();
+                        if (t.Length == 0) continue;
+                        string st = "";
+                        try { st = Convert.ToString(p.Style.NameLocal); } catch { }
+                        bool match = false;
+                        if (targetLevel > 0 && GetHeadingLevelFromParagraph(p, t) == targetLevel) match = true;
+                        else if (curStyle.Length > 0 && curStyle != "正文" && curStyle != "Normal" && st == curStyle) match = true;
+
+                        if (match)
+                        {
+                            ApplyStyleSpecToRange(r, captured);
+                            updated++;
+                        }
+                    }
+                    catch { }
+                }
+            });
+            return updated;
+        }
+
+        public DocumentTemplate ExtractTemplateFromActiveDoc()
+        {
+            if (!HasActiveDocument()) throw new InvalidOperationException("当前没有打开的 Word 文档。");
+            dynamic doc = _app.ActiveDocument;
+            DocumentTemplate tpl = new DocumentTemplate();
+            tpl.Name = Path.GetFileNameWithoutExtension(Convert.ToString(doc.Name)) + "（提取）";
+            tpl.Source = "active_doc";
+            tpl.Description = "从当前活动文档提取的页面边距与样式规范。";
+
+            try
+            {
+                dynamic ps = doc.PageSetup;
+                tpl.TopMarginCm = Math.Round(PtToCm(Convert.ToDouble(ps.TopMargin)), 2);
+                tpl.BottomMarginCm = Math.Round(PtToCm(Convert.ToDouble(ps.BottomMargin)), 2);
+                tpl.LeftMarginCm = Math.Round(PtToCm(Convert.ToDouble(ps.LeftMargin)), 2);
+                tpl.RightMarginCm = Math.Round(PtToCm(Convert.ToDouble(ps.RightMargin)), 2);
+                tpl.HeaderDistCm = Math.Round(PtToCm(Convert.ToDouble(ps.HeaderDistance)), 2);
+                tpl.FooterDistCm = Math.Round(PtToCm(Convert.ToDouble(ps.FooterDistance)), 2);
+            }
+            catch { }
+
+            tpl.Body = ReadBuiltinStyle(doc, WdStyleNormal, TemplateParser.GetBuiltInTemplates()[0].Body);
+            tpl.Title = ReadBuiltinStyle(doc, WdStyleTitle, TemplateParser.GetBuiltInTemplates()[0].Title);
+            tpl.Heading1 = ReadBuiltinStyle(doc, WdStyleHeading1, TemplateParser.GetBuiltInTemplates()[0].Heading1);
+            tpl.Heading2 = ReadBuiltinStyle(doc, WdStyleHeading2, TemplateParser.GetBuiltInTemplates()[0].Heading2);
+            tpl.Heading3 = ReadBuiltinStyle(doc, WdStyleHeading3, TemplateParser.GetBuiltInTemplates()[0].Heading3);
+            return tpl;
+        }
+
+        private StyleRuleSpec ReadBuiltinStyle(dynamic doc, int styleConst, StyleRuleSpec fallback)
+        {
+            try
+            {
+                dynamic st = doc.Styles[styleConst];
+                StyleRuleSpec s = new StyleRuleSpec();
+                string ea = Convert.ToString(st.Font.NameFarEast);
+                string asc = Convert.ToString(st.Font.NameAscii);
+                s.FontEastAsia = string.IsNullOrEmpty(ea) ? fallback.FontEastAsia : ea;
+                s.FontAscii = string.IsNullOrEmpty(asc) ? fallback.FontAscii : asc;
+                s.FontSizePt = SafeDouble(delegate { return Convert.ToDouble(st.Font.Size); }, fallback.FontSizePt);
+                s.Bold = Convert.ToInt32(st.Font.Bold) == -1;
+                s.Alignment = Convert.ToInt32(st.ParagraphFormat.Alignment);
+                s.SpaceBeforePt = SafeDouble(delegate { return Convert.ToDouble(st.ParagraphFormat.SpaceBefore); }, 0);
+                s.SpaceAfterPt = SafeDouble(delegate { return Convert.ToDouble(st.ParagraphFormat.SpaceAfter); }, 0);
+                int rule = Convert.ToInt32(st.ParagraphFormat.LineSpacingRule);
+                double ls = SafeDouble(delegate { return Convert.ToDouble(st.ParagraphFormat.LineSpacing); }, 18);
+                if (rule == WdLineSpaceExactly) { s.LineSpacingRule = "exact"; s.LineSpacingValue = ls; }
+                else { s.LineSpacingRule = "multiple"; s.LineSpacingValue = Math.Round(Math.Max(0.5, ls / 12.0), 2); }
+                double fl = SafeDouble(delegate { return Convert.ToDouble(st.ParagraphFormat.CharacterUnitFirstLineIndent); }, fallback.FirstLineChars);
+                if (fl < 0) s.HangingChars = -fl; else s.FirstLineChars = fl;
+                return s;
+            }
+            catch
+            {
+                return fallback;
+            }
+        }
+
+        public string ApplyTemplateToActiveDoc(DocumentTemplate tpl, bool track)
+        {
+            int titleCount = 0;
+            int headingCount = 0;
+            int bodyCount = 0;
+            int tableCount = 0;
+
+            ExecuteUndoable("应用模板 " + tpl.Name, track, true, delegate(dynamic doc)
+            {
+                // Sync Word built-in styles with the active template so Heading 1/2/3 never revert to default blue 等线
+                SyncBuiltinStyle(doc, WdStyleNormal, tpl.Body);
+                SyncBuiltinStyle(doc, WdStyleTitle, tpl.Title);
+                SyncBuiltinStyle(doc, WdStyleHeading1, tpl.Heading1);
+                SyncBuiltinStyle(doc, WdStyleHeading2, tpl.Heading2);
+                SyncBuiltinStyle(doc, WdStyleHeading3, tpl.Heading3);
+
+                // Apply page margins
+                dynamic ps = doc.PageSetup;
+                ps.TopMargin = (float)CmToPt(tpl.TopMarginCm);
+                ps.BottomMargin = (float)CmToPt(tpl.BottomMarginCm);
+                ps.LeftMargin = (float)CmToPt(tpl.LeftMarginCm);
+                ps.RightMargin = (float)CmToPt(tpl.RightMarginCm);
+                ps.HeaderDistance = (float)CmToPt(tpl.HeaderDistCm);
+                ps.FooterDistance = (float)CmToPt(tpl.FooterDistCm);
+
+                // Apply body style once in bulk to avoid 17xN COM calls on large documents
+                ApplyStyleSpecToRange(doc.Content, tpl.Body);
+
+                // Extract non-table text lines in ONE COM call and locate only title/heading ranges via native C++ Find
+                int totalNonEmptyLines;
+                List<string> lines = ExtractCleanNonTableLines(doc, out totalNonEmptyLines);
+                List<KeyValuePair<int, string>> candidates = new List<KeyValuePair<int, string>>();
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    string t = lines[i];
+                    if (i == 0)
+                    {
+                        candidates.Add(new KeyValuePair<int, string>(0, t));
+                        continue;
+                    }
+                    if (t.Length > 100) continue;
+                    int lvl = ChineseTypography.DetectHeadingLevel(t);
+                    if (lvl > 0)
+                    {
+                        candidates.Add(new KeyValuePair<int, string>(lvl >= 3 ? 3 : lvl, t));
+                    }
+                }
+
+                HashSet<int> appliedStarts = new HashSet<int>();
+                List<FoundParagraphInfo> found = LocateCandidateLinesFast(doc, candidates);
+                for (int i = 0; i < found.Count; i++)
+                {
+                    FoundParagraphInfo item = found[i];
+                    try
+                    {
+                        if (item.Level == 0) { ApplyStyleSpecToRange(item.Range, tpl.Title); titleCount++; }
+                        else if (item.Level == 1) { ApplyStyleSpecToRange(item.Range, tpl.Heading1); headingCount++; }
+                        else if (item.Level == 2) { ApplyStyleSpecToRange(item.Range, tpl.Heading2); headingCount++; }
+                        else { ApplyStyleSpecToRange(item.Range, tpl.Heading3); headingCount++; }
+                        appliedStarts.Add(item.RangeStart);
+                    }
+                    catch { }
+                }
+
+                // Also style any already-explicit Heading 1/2/3 paragraphs that don't match numeric patterns
+                List<FoundParagraphInfo> explicitHeadings = FindExplicitHeadingsFast(doc);
+                for (int i = 0; i < explicitHeadings.Count; i++)
+                {
+                    FoundParagraphInfo h = explicitHeadings[i];
+                    if (appliedStarts.Contains(h.RangeStart)) continue;
+                    try
+                    {
+                        if (h.Level == 1) ApplyStyleSpecToRange(h.Range, tpl.Heading1);
+                        else if (h.Level == 2) ApplyStyleSpecToRange(h.Range, tpl.Heading2);
+                        else ApplyStyleSpecToRange(h.Range, tpl.Heading3);
+                        headingCount++;
+                        appliedStarts.Add(h.RangeStart);
+                    }
+                    catch { }
+                }
+
+                bodyCount = Math.Max(0, totalNonEmptyLines - titleCount - headingCount);
+
+                // Format inline images once (clear body indent & center)
+                foreach (dynamic shape in doc.InlineShapes)
+                {
+                    try
+                    {
+                        dynamic imgPf = shape.Range.ParagraphFormat;
+                        imgPf.CharacterUnitFirstLineIndent = 0f;
+                        imgPf.FirstLineIndent = 0f;
+                        imgPf.Alignment = WdAlignCenter;
+                    }
+                    catch { }
+                }
+
+                foreach (dynamic tbl in doc.Tables)
+                {
+                    try
+                    {
+                        if (tpl.ThreeLineTables)
+                        {
+                            StyleTableAsThreeLine(tbl);
+                            tableCount++;
+                        }
+                        else
+                        {
+                            tbl.Range.ParagraphFormat.CharacterUnitFirstLineIndent = 0f;
+                            tbl.Range.ParagraphFormat.FirstLineIndent = 0f;
+                        }
+                    }
+                    catch { }
+                }
+            });
+
+            return string.Format("已套用「{0}」：主标题 {1}、各级标题 {2}、正文 {3} 段、三线表 {4} 张。",
+                tpl.Name, titleCount, headingCount, bodyCount, tableCount);
+        }
+
+        private void StyleTableAsThreeLine(dynamic tbl)
+        {
+            StyleTableAsThreeLine(tbl, 0.85, 0.65, WdAlignCenter);
+        }
+
+        private void StyleTableAsThreeLine(dynamic tbl, double headerHeightCm, double dataHeightCm)
+        {
+            StyleTableAsThreeLine(tbl, headerHeightCm, dataHeightCm, WdAlignCenter);
+        }
+
+        private void ApplyTableHeaderAlignmentInternal(dynamic tbl, int headerAlign)
+        {
+            try
+            {
+                tbl.Rows[1].Range.ParagraphFormat.Alignment = headerAlign;
+            }
+            catch
+            {
+                // Fallback for tables with vertically merged row-1 cells
+                try
+                {
+                    foreach (dynamic cell in tbl.Range.Cells)
+                    {
+                        try
+                        {
+                            if (Convert.ToInt32(cell.RowIndex) == 1)
+                            {
+                                cell.Range.ParagraphFormat.Alignment = headerAlign;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private void StyleTableAsThreeLine(dynamic tbl, double headerHeightCm, double dataHeightCm, int headerAlign)
+        {
+            tbl.Borders.Enable = 0;
+            dynamic bTop = tbl.Borders[WdBorderTop];
+            bTop.LineStyle = WdLineStyleSingle;
+            bTop.LineWidth = WdLineWidth150pt;
+            dynamic bBot = tbl.Borders[WdBorderBottom];
+            bBot.LineStyle = WdLineStyleSingle;
+            bBot.LineWidth = WdLineWidth150pt;
+            tbl.Borders[WdBorderLeft].LineStyle = WdLineStyleNone;
+            tbl.Borders[WdBorderRight].LineStyle = WdLineStyleNone;
+            tbl.Borders[WdBorderHorizontal].LineStyle = WdLineStyleNone;
+            tbl.Borders[WdBorderVertical].LineStyle = WdLineStyleNone;
+
+            // Font & alignment across table
+            dynamic rng = tbl.Range;
+            rng.Font.NameFarEast = "宋体";
+            rng.Font.NameAscii = "Times New Roman";
+            rng.Font.NameOther = "Times New Roman";
+            rng.Font.Size = 10.5f; // 五号
+            rng.Font.Bold = 0;
+            rng.ParagraphFormat.LeftIndent = 0f;
+            rng.ParagraphFormat.RightIndent = 0f;
+            rng.ParagraphFormat.CharacterUnitLeftIndent = 0f;
+            rng.ParagraphFormat.CharacterUnitFirstLineIndent = 0f;
+            rng.ParagraphFormat.FirstLineIndent = 0f;
+            rng.ParagraphFormat.Alignment = WdAlignCenter;
+            rng.ParagraphFormat.SpaceBefore = 2f;
+            rng.ParagraphFormat.SpaceAfter = 2f;
+            rng.ParagraphFormat.LineSpacingRule = WdLineSpaceSingle;
+
+            try
+            {
+                dynamic headerRow = tbl.Rows[1];
+                dynamic hBot = headerRow.Borders[WdBorderBottom];
+                hBot.LineStyle = WdLineStyleSingle;
+                hBot.LineWidth = WdLineWidth075pt;
+                try { headerRow.HeadingFormat = -1; } catch { }
+                try { headerRow.Range.Font.Bold = -1; } catch { }
+            }
+            catch { }
+
+            ApplyTableHeaderAlignmentInternal(tbl, headerAlign);
+            ApplyRowHeightsInternal(tbl, headerHeightCm, dataHeightCm, false);
+            try { tbl.Rows.Alignment = WdAlignCenter; } catch { }
+            try { tbl.Range.Cells.VerticalAlignment = WdCellAlignVerticalCenter; } catch { }
+            try { tbl.AutoFitBehavior(2); } catch { } // wdAutoFitWindow
+        }
+
+        private void ApplyRowHeightsInternal(dynamic tbl, double headerHeightCm, double dataHeightCm, bool exactRule)
+        {
+            int rowRule = exactRule ? 2 : 1; // wdRowHeightExactly=2, wdRowHeightAtLeast=1
+            float hPt = (float)CmToPt(Math.Max(0.35, headerHeightCm));
+            float dPt = (float)CmToPt(Math.Max(0.35, dataHeightCm));
+            try
+            {
+                bool first = true;
+                foreach (dynamic row in tbl.Rows)
+                {
+                    row.HeightRule = rowRule;
+                    row.Height = first ? hPt : dPt;
+                    first = false;
+                }
+            }
+            catch
+            {
+                // Fallback for tables with vertically merged cells (cannot access individual tbl.Rows)
+                try
+                {
+                    tbl.Range.Rows.HeightRule = rowRule;
+                    tbl.Range.Rows.Height = dPt;
+                }
+                catch { }
+            }
+        }
+
+        public void SetCurrentTableRowHeights(double headerHeightCm, double dataHeightCm, bool exactRule, bool track)
+        {
+            ExecuteUndoable("调整三线表行高", track, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                if (!(bool)sel.Information(WdWithInTable))
+                {
+                    throw new InvalidOperationException("请先将光标放入表格中。");
+                }
+                ApplyRowHeightsInternal(sel.Tables[1], headerHeightCm, dataHeightCm, exactRule);
+            });
+        }
+
+        public void SetCurrentTableHeaderAlignment(int alignment, bool track)
+        {
+            ExecuteUndoable("设置表头对齐", track, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                if (!IsRangeInTableFast(sel.Range))
+                {
+                    throw new InvalidOperationException("请先将光标放入表格中。");
+                }
+                ApplyTableHeaderAlignmentInternal(sel.Tables[1], alignment);
+            });
+        }
+
+        public void ConvertCurrentTableToThreeLine(bool track)
+        {
+            ConvertCurrentTableToThreeLine(WdAlignCenter, track);
+        }
+
+        public void ConvertCurrentTableToThreeLine(int headerAlign, bool track)
+        {
+            ExecuteUndoable("转为学术三线表", track, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                if (!(bool)sel.Information(WdWithInTable))
+                {
+                    throw new InvalidOperationException("请先将光标放入需要转换的表格中。");
+                }
+                StyleTableAsThreeLine(sel.Tables[1], 0.85, 0.65, headerAlign);
+            });
+        }
+
+        public void InsertThreeLineTableAtCursor(string caption, string[] headers, List<string[]> rows, bool track)
+        {
+            InsertThreeLineTableAtCursor(caption, headers, rows, WdAlignCenter, WdAlignCenter, track);
+        }
+
+        public void InsertThreeLineTableAtCursor(string caption, string[] headers, List<string[]> rows, int captionAlign, int headerAlign, bool track)
+        {
+            ExecuteUndoable("插入学术三线表", track, delegate(dynamic doc)
+            {
+                int colCount = headers != null && headers.Length > 0 ? headers.Length : (rows.Count > 0 ? rows[0].Length : 3);
+                int rowCount = 1 + (rows != null ? rows.Count : 0);
+
+                dynamic sel = _app.Selection;
+                sel.Collapse(WdCollapseEnd);
+
+                if (!string.IsNullOrEmpty(caption))
+                {
+                    int nextNum = CountExistingCaptions(doc, "表") + 1;
+                    string capText = Regex.IsMatch(caption.Trim(), @"^表\s*\d+") ? caption.Trim() : string.Format("表 {0} {1}", nextNum, caption.Trim());
+                    sel.TypeParagraph();
+                    dynamic capRange = sel.Range;
+                    int capStart = Convert.ToInt32(capRange.Start);
+                    capRange.Text = capText;
+                    capRange.Font.NameFarEast = "黑体";
+                    capRange.Font.NameAscii = "Times New Roman";
+                    capRange.Font.Size = 10.5f;
+                    capRange.Font.Bold = -1;
+                    capRange.ParagraphFormat.FirstLineIndent = 0f;
+                    capRange.ParagraphFormat.CharacterUnitFirstLineIndent = 0f;
+                    capRange.ParagraphFormat.Alignment = captionAlign;
+                    capRange.ParagraphFormat.SpaceBefore = 6f;
+                    capRange.ParagraphFormat.SpaceAfter = 3f;
+                    BookmarkCaptionPrefix(doc, capStart, capText, "Tbl");
+                    sel.Collapse(WdCollapseEnd);
+                }
+
+                sel.TypeParagraph();
+                dynamic tbl = doc.Tables.Add(sel.Range, rowCount, colCount);
+                for (int c = 0; c < colCount; c++)
+                {
+                    string hv = headers != null && c < headers.Length ? headers[c] : ("列 " + (c + 1));
+                    tbl.Cell(1, c + 1).Range.Text = hv;
+                }
+                if (rows != null)
+                {
+                    for (int r = 0; r < rows.Count; r++)
+                    {
+                        for (int c = 0; c < colCount; c++)
+                        {
+                            string cv = c < rows[r].Length ? rows[r][c] : "";
+                            tbl.Cell(r + 2, c + 1).Range.Text = cv;
+                        }
+                    }
+                }
+                StyleTableAsThreeLine(tbl, 0.85, 0.65, headerAlign);
+            });
+        }
+
+        private int CountExistingCaptions(dynamic doc, string prefix)
+        {
+            try
+            {
+                string all = Convert.ToString(doc.Content.Text) ?? "";
+                return Regex.Matches(all, @"(?:^|\r)" + prefix + @"\s*\d+").Count;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        public void InsertImageAtCursor(string filePath, string caption, double widthCm, bool track)
+        {
+            InsertImageAtCursor(filePath, caption, widthCm, WdAlignCenter, track);
+        }
+
+        public void InsertImageAtCursor(string filePath, string caption, double widthCm, int captionAlign, bool track)
+        {
+            if (!File.Exists(filePath)) throw new FileNotFoundException("图片文件不存在: " + filePath);
+            ExecuteUndoable("插入图片与图注", track, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                sel.Collapse(WdCollapseEnd);
+                sel.TypeParagraph();
+                dynamic shape = sel.InlineShapes.AddPicture(filePath, false, true, sel.Range);
+                shape.LockAspectRatio = -1;
+                shape.Width = (float)CmToPt(Math.Max(2.0, widthCm));
+                dynamic pf = shape.Range.ParagraphFormat;
+                pf.CharacterUnitFirstLineIndent = 0f;
+                pf.FirstLineIndent = 0f;
+                pf.Alignment = WdAlignCenter;
+                pf.SpaceBefore = 6f;
+                pf.SpaceAfter = 2f;
+
+                if (!string.IsNullOrEmpty(caption))
+                {
+                    int nextNum = CountExistingCaptions(doc, "图") + 1;
+                    string capText = Regex.IsMatch(caption.Trim(), @"^图\s*\d+") ? caption.Trim() : string.Format("图 {0} {1}", nextNum, caption.Trim());
+                    sel.SetRange((int)shape.Range.End, (int)shape.Range.End);
+                    sel.TypeParagraph();
+                    dynamic cr = sel.Range;
+                    int capStart = Convert.ToInt32(cr.Start);
+                    cr.Text = capText;
+                    cr.Font.NameFarEast = "宋体";
+                    cr.Font.NameAscii = "Times New Roman";
+                    cr.Font.Size = 10.5f;
+                    cr.Font.Bold = -1;
+                    cr.ParagraphFormat.FirstLineIndent = 0f;
+                    cr.ParagraphFormat.CharacterUnitFirstLineIndent = 0f;
+                    cr.ParagraphFormat.Alignment = captionAlign;
+                    cr.ParagraphFormat.SpaceBefore = 2f;
+                    cr.ParagraphFormat.SpaceAfter = 6f;
+                    BookmarkCaptionPrefix(doc, capStart, capText, "Fig");
+                }
+            });
+        }
+
+        public int AlignAllCaptions(string kind, int alignment, bool track)
+        {
+            int count = 0;
+            bool isFigure = (kind == "figure");
+            string label = isFigure ? "统一图名对齐" : "统一表题对齐";
+            string pattern = isFigure ? @"^(图\s*\d+)(?!\d)" : @"^(表\s*\d+)(?!\d)";
+            char leadChar = isFigure ? '图' : '表';
+
+            ExecuteUndoable(label, track, true, delegate(dynamic doc)
+            {
+                int totalNonEmpty;
+                List<string> lines = ExtractCleanNonTableLines(doc, out totalNonEmpty);
+                List<KeyValuePair<int, string>> candidates = new List<KeyValuePair<int, string>>();
+                for (int i = 0; i < lines.Count && candidates.Count < 500; i++)
+                {
+                    string t = lines[i];
+                    if (t.Length > 100 || t[0] != leadChar) continue;
+                    if (Regex.IsMatch(t, pattern))
+                    {
+                        candidates.Add(new KeyValuePair<int, string>(isFigure ? 101 : 102, t));
+                    }
+                }
+
+                List<FoundParagraphInfo> found = LocateCandidateLinesFast(doc, candidates);
+                for (int i = 0; i < found.Count; i++)
+                {
+                    try
+                    {
+                        dynamic pf = found[i].Range.ParagraphFormat;
+                        pf.LeftIndent = 0f;
+                        pf.FirstLineIndent = 0f;
+                        pf.CharacterUnitLeftIndent = 0f;
+                        pf.CharacterUnitFirstLineIndent = 0f;
+                        pf.Alignment = alignment;
+                        count++;
+                    }
+                    catch { }
+                }
+            });
+            return count;
+        }
+
+        public int FormatAllImagesInDoc(double widthCm, bool track)
+        {
+            int count = 0;
+            ExecuteUndoable("全文图片统一规范", track, true, delegate(dynamic doc)
+            {
+                foreach (dynamic shape in doc.InlineShapes)
+                {
+                    try
+                    {
+                        shape.LockAspectRatio = -1;
+                        shape.Width = (float)CmToPt(Math.Max(2.0, widthCm));
+                        dynamic pf = shape.Range.ParagraphFormat;
+                        pf.CharacterUnitFirstLineIndent = 0f;
+                        pf.FirstLineIndent = 0f;
+                        pf.Alignment = WdAlignCenter;
+                        count++;
+                    }
+                    catch { }
+                }
+            });
+            return count;
+        }
+
+        public List<DocumentObjectItem> ScanDocumentFiguresAndTables()
+        {
+            List<DocumentObjectItem> items = new List<DocumentObjectItem>();
+            if (!HasActiveDocument()) return items;
+            dynamic doc = _app.ActiveDocument;
+
+            int totalNonEmpty;
+            List<string> lines = ExtractCleanNonTableLines(doc, out totalNonEmpty);
+            List<KeyValuePair<int, string>> candidates = new List<KeyValuePair<int, string>>();
+            for (int i = 0; i < lines.Count && candidates.Count < 500; i++)
+            {
+                string t = lines[i];
+                if (t.Length > 100) continue;
+                if (t[0] == '图' && Regex.IsMatch(t, @"^(图\s*\d+)(?!\d)"))
+                {
+                    candidates.Add(new KeyValuePair<int, string>(101, t));
+                }
+                else if (t[0] == '表' && Regex.IsMatch(t, @"^(表\s*\d+)(?!\d)"))
+                {
+                    candidates.Add(new KeyValuePair<int, string>(102, t));
+                }
+            }
+
+            List<FoundParagraphInfo> found = LocateCandidateLinesFast(doc, candidates);
+            for (int i = 0; i < found.Count; i++)
+            {
+                FoundParagraphInfo f = found[i];
+                Match m = Regex.Match(f.Text, f.Level == 101 ? @"^(图\s*\d+)(?!\d)" : @"^(表\s*\d+)(?!\d)");
+                if (!m.Success) continue;
+                DocumentObjectItem obj = new DocumentObjectItem();
+                obj.Kind = f.Level == 101 ? "figure" : "table";
+                obj.Label = Regex.Replace(m.Groups[1].Value, @"\s+", " ");
+                obj.FullText = f.Text;
+                obj.ParagraphIndex = i + 1;
+                obj.RangeStart = f.RangeStart;
+                items.Add(obj);
+            }
+            return items;
+        }
+
+        public void InsertTextAtCursor(string text, bool superscript, bool track)
+        {
+            ExecuteUndoable("快捷插入", track, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                sel.Text = text;
+                if (superscript)
+                {
+                    sel.Font.Superscript = -1;
+                    sel.Collapse(WdCollapseEnd);
+                    sel.Font.Superscript = 0;
+                }
+                else
+                {
+                    sel.Collapse(WdCollapseEnd);
+                }
+            });
+        }
+
+        public void JumpToRangeStart(int rangeStart)
+        {
+            if (!HasActiveDocument()) return;
+            dynamic doc = _app.ActiveDocument;
+            dynamic r = GetParagraphAtRangeStart(doc, rangeStart).Range;
+            r.Select();
+            try { _app.ActiveWindow.ScrollIntoView(r, true); } catch { }
+        }
+
+        public void JumpToParagraph(int paragraphIndex)
+        {
+            if (!HasActiveDocument()) return;
+            dynamic doc = _app.ActiveDocument;
+            if (paragraphIndex < 1 || paragraphIndex > (int)doc.Paragraphs.Count) return;
+            dynamic r = doc.Paragraphs[paragraphIndex].Range;
+            r.Select();
+            try { _app.ActiveWindow.ScrollIntoView(r, true); } catch { }
+        }
+
+        private static string MakeSafeBookmarkName(string prefix, string rawKey)
+        {
+            string cleanKey = Regex.Replace(rawKey ?? "", @"[^A-Za-z0-9_]", "");
+            if (cleanKey.Length == 0) cleanKey = "0";
+            string name = "_WCRef_" + prefix + "_" + cleanKey;
+            if (name.Length > 38) name = name.Substring(0, 38);
+            return name;
+        }
+
+        private void EnsureBookmarkOnRange(dynamic doc, string bookmarkName, dynamic range)
+        {
+            doc.Bookmarks.Add(bookmarkName, range);
+        }
+
+        private void BookmarkCaptionPrefix(dynamic doc, int capStart, string capText, string prefix)
+        {
+            try
+            {
+                Match m = Regex.Match(capText, @"^(?:图|表)\s*(\d+)");
+                if (!m.Success) return;
+                int lblStart = capStart + m.Index;
+                int lblEnd = lblStart + m.Length;
+                string digits = m.Groups[1].Value;
+                string bmName = ResolveCaptionBookmarkName(doc, prefix, digits, lblStart, lblEnd);
+                EnsureBookmarkOnRange(doc, bmName, doc.Range(lblStart, lblEnd));
+            }
+            catch { }
+        }
+
+        private string ResolveCaptionBookmarkName(dynamic doc, string prefix, string digits, int lblStart, int lblEnd)
+        {
+            string namePrefix = "_WCRef_" + prefix + "_";
+            bool prevShowHidden = false;
+            bool changedShowHidden = false;
+            try
+            {
+                prevShowHidden = (bool)doc.Bookmarks.ShowHidden;
+                if (!prevShowHidden)
+                {
+                    doc.Bookmarks.ShowHidden = true;
+                    changedShowHidden = true;
+                }
+                foreach (dynamic bm in doc.Bookmarks)
+                {
+                    try
+                    {
+                        string bn = Convert.ToString(bm.Name) ?? "";
+                        if (!bn.StartsWith(namePrefix)) continue;
+                        dynamic br = bm.Range;
+                        if (Convert.ToInt32(br.Start) == lblStart && Convert.ToInt32(br.End) == lblEnd)
+                        {
+                            return bn;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (changedShowHidden)
+                {
+                    try { doc.Bookmarks.ShowHidden = prevShowHidden; } catch { }
+                }
+            }
+
+            string baseName = MakeSafeBookmarkName(prefix, digits);
+            try
+            {
+                if ((bool)doc.Bookmarks.Exists(baseName))
+                {
+                    dynamic existing = doc.Bookmarks[baseName].Range;
+                    if (Convert.ToInt32(existing.Start) != lblStart || Convert.ToInt32(existing.End) != lblEnd)
+                    {
+                        return MakeSafeBookmarkName(prefix, digits + "_" + lblStart);
+                    }
+                }
+            }
+            catch { }
+            return baseName;
+        }
+
+        private void InsertRefFieldAtRange(dynamic doc, dynamic insertRange, string bookmarkName, bool superscript)
+        {
+            if (superscript)
+            {
+                insertRange.Font.Superscript = -1;
+                insertRange.Font.NameAscii = "Times New Roman";
+            }
+            dynamic fld = doc.Fields.Add(insertRange, WdFieldRef, bookmarkName + " \\h", true);
+            try { fld.Update(); } catch { }
+            if (superscript)
+            {
+                try
+                {
+                    fld.Result.Font.Superscript = -1;
+                    fld.Result.Font.NameAscii = "Times New Roman";
+                }
+                catch { }
+            }
+            try
+            {
+                dynamic afterR = fld.Result.Duplicate;
+                afterR.Collapse(WdCollapseEnd);
+                int afterPos = Convert.ToInt32(afterR.End);
+                int maxPos = Convert.ToInt32(doc.Content.End) - 1;
+                if (afterPos < maxPos) afterPos++;
+                _app.Selection.SetRange(afterPos, afterPos);
+                _app.Selection.Font.Superscript = 0;
+            }
+            catch { }
+        }
+
+        private void UpdateRefFieldsInternal(dynamic doc)
+        {
+            try
+            {
+                foreach (dynamic f in doc.Fields)
+                {
+                    try
+                    {
+                        if (Convert.ToInt32(f.Type) == WdFieldRef)
+                        {
+                            f.Update();
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        public void InsertObjectCrossReference(string kind, string label, string fullText, int targetRangeStart, bool track)
+        {
+            ExecuteUndoable("插入交叉引用 " + label, track, delegate(dynamic doc)
+            {
+                int insStart = Convert.ToInt32(_app.Selection.Start);
+                int insEnd = Convert.ToInt32(_app.Selection.End);
+                bool isFig = (kind == "figure");
+                string prefix = isFig ? "Fig" : "Tbl";
+                string leadPattern = isFig ? @"^\s*(图\s*(\d+))" : @"^\s*(表\s*(\d+))";
+
+                dynamic targetPara = GetParagraphAtRangeStart(doc, targetRangeStart);
+                dynamic targetRange = targetPara.Range;
+                string paraRaw = Convert.ToString(targetRange.Text) ?? "";
+                Match m = Regex.Match(paraRaw, leadPattern);
+
+                string expectedDigits = Regex.Replace(label ?? "", @"[^\d]", "");
+                bool matched = m.Success && (expectedDigits.Length == 0 || m.Groups[2].Value == expectedDigits);
+                if (!matched && !string.IsNullOrEmpty(fullText))
+                {
+                    List<KeyValuePair<int, string>> cands = new List<KeyValuePair<int, string>>();
+                    cands.Add(new KeyValuePair<int, string>(isFig ? 101 : 102, fullText.Trim()));
+                    List<FoundParagraphInfo> found = LocateCandidateLinesFast(doc, cands);
+                    if (found.Count > 0)
+                    {
+                        targetRange = found[0].Range;
+                        paraRaw = Convert.ToString(targetRange.Text) ?? "";
+                        m = Regex.Match(paraRaw, leadPattern);
+                        matched = m.Success;
+                    }
+                }
+
+                if (!matched)
+                {
+                    throw new InvalidOperationException("未找到目标题注「" + label + "」，请先重新扫描图表。");
+                }
+
+                int pStart = Convert.ToInt32(targetRange.Start);
+                int lblStart = pStart + m.Groups[1].Index;
+                int lblEnd = lblStart + m.Groups[1].Length;
+                string digits = m.Groups[2].Value;
+                string bmName = ResolveCaptionBookmarkName(doc, prefix, digits, lblStart, lblEnd);
+                EnsureBookmarkOnRange(doc, bmName, doc.Range(lblStart, lblEnd));
+
+                int docEnd = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
+                insStart = Math.Max(0, Math.Min(insStart, docEnd));
+                insEnd = Math.Max(insStart, Math.Min(insEnd, docEnd));
+                if (insEnd > insStart)
+                {
+                    string selTxt = Convert.ToString(doc.Range(insStart, insEnd).Text) ?? "";
+                    if (selTxt.EndsWith("\r")) insEnd = Math.Max(insStart, insEnd - 1);
+                }
+                InsertRefFieldAtRange(doc, doc.Range(insStart, insEnd), bmName, false);
+            });
+        }
+
+        public void InsertCitationAndSyncBibliography(int citeIndex, List<ReferenceItem> allItems, string style, bool track)
+        {
+            if (allItems == null || citeIndex < 1 || citeIndex > allItems.Count)
+            {
+                throw new InvalidOperationException("参考文献索引超出范围。");
+            }
+            ExecuteUndoable("插入参考文献交叉引用", track, true, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                int citePos = Convert.ToInt32(sel.Start);
+                int selEnd = Convert.ToInt32(sel.End);
+                if (selEnd > citePos)
+                {
+                    string selTxt = Convert.ToString(sel.Text) ?? "";
+                    if (selTxt.EndsWith("\r")) selEnd = Math.Max(citePos, selEnd - 1);
+                    if (selEnd > citePos) doc.Range(citePos, selEnd).Delete();
+                }
+
+                // Sync bibliography FIRST so target bookmark exists before inserting the REF field
+                SyncBibliographyInternal(doc, allItems, style);
+
+                string key = string.IsNullOrEmpty(allItems[citeIndex - 1].Id) ? citeIndex.ToString() : allItems[citeIndex - 1].Id;
+                string bmName = MakeSafeBookmarkName("Bib", key);
+                int maxPos = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
+                int safePos = Math.Max(0, Math.Min(citePos, maxPos));
+                InsertRefFieldAtRange(doc, doc.Range(safePos, safePos), bmName, true);
+
+                UpdateRefFieldsInternal(doc);
+            });
+        }
+
+        public void SyncBibliography(List<ReferenceItem> allItems, string style, bool track)
+        {
+            ExecuteUndoable("更新文末参考文献", track, true, delegate(dynamic doc)
+            {
+                SyncBibliographyInternal(doc, allItems, style);
+                UpdateRefFieldsInternal(doc);
+            });
+        }
+
+        private int FindBibliographyHeadingEnd(dynamic doc)
+        {
+            string[] candidates = new string[] { "参考文献", "参 考 文 献", "References" };
+            int bestStart = -1;
+            int bestEnd = -1;
+            foreach (string key in candidates)
+            {
+                try
+                {
+                    int docEnd = Convert.ToInt32(doc.Content.End);
+                    dynamic findRange = doc.Range(0, docEnd);
+                    dynamic f = findRange.Find;
+                    f.ClearFormatting();
+                    f.Text = key;
+                    f.Forward = false;
+                    f.Wrap = 0; // wdFindStop
+                    f.MatchCase = false;
+                    f.MatchWholeWord = false;
+                    while ((bool)f.Execute())
+                    {
+                        dynamic paraRange = findRange.Paragraphs[1].Range;
+                        string pt = (Convert.ToString(paraRange.Text) ?? "").Replace("\r", "").Trim();
+                        if (string.Equals(pt, key, StringComparison.OrdinalIgnoreCase))
+                        {
+                            int s = Convert.ToInt32(paraRange.Start);
+                            if (s > bestStart)
+                            {
+                                bestStart = s;
+                                bestEnd = Convert.ToInt32(paraRange.End);
+                            }
+                            break;
+                        }
+                        if (Convert.ToInt32(findRange.Start) <= 0) break;
+                        findRange.Collapse(WdCollapseStart);
+                    }
+                }
+                catch { }
+            }
+            return bestEnd;
+        }
+
+        public string GetActiveDocumentKey()
+        {
+            try
+            {
+                if (!HasActiveDocument()) return "";
+                return Convert.ToString(_app.ActiveDocument.FullName) ?? "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private void FindBibliographyRange(dynamic doc, out int refHeadingEnd, out int refSectionEnd)
+        {
+            refHeadingEnd = FindBibliographyHeadingEnd(doc);
+            if (refHeadingEnd <= 0)
+            {
+                refSectionEnd = -1;
+                return;
+            }
+            int docEnd = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
+            refSectionEnd = docEnd;
+            if (refHeadingEnd >= docEnd) return;
+
+            try
+            {
+                foreach (dynamic p in doc.Range(refHeadingEnd, docEnd).Paragraphs)
+                {
+                    try
+                    {
+                        dynamic pr = p.Range;
+                        string raw = Convert.ToString(pr.Text) ?? "";
+                        if (raw.IndexOf('\a') >= 0) continue;
+                        string t = raw.Replace("\r", "").Trim();
+                        if (t.Length == 0) continue;
+                        int ol = 10;
+                        try { ol = Convert.ToInt32(p.OutlineLevel); } catch { }
+                        if (ol == 1 || Regex.IsMatch(t, @"^(?:致\s*谢|附\s*录|Appendix|Acknowledgements?|后\s*记)\b", RegexOptions.IgnoreCase))
+                        {
+                            refSectionEnd = Convert.ToInt32(pr.Start);
+                            break;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        public List<ReferenceItem> ScanDocumentBibliography()
+        {
+            List<ReferenceItem> result = new List<ReferenceItem>();
+            if (!HasActiveDocument()) return result;
+            dynamic doc = _app.ActiveDocument;
+
+            int refHeadingEnd;
+            int refSectionEnd;
+            FindBibliographyRange(doc, out refHeadingEnd, out refSectionEnd);
+            if (refHeadingEnd <= 0 || refSectionEnd <= refHeadingEnd) return result;
+
+            // Preserve existing _WCRef_Bib_<id> bookmarks so cross-references stay linked
+            Dictionary<int, string> bmByParaStart = new Dictionary<int, string>();
+            bool prevShowHidden = false;
+            bool changedShowHidden = false;
+            try
+            {
+                prevShowHidden = (bool)doc.Bookmarks.ShowHidden;
+                if (!prevShowHidden)
+                {
+                    doc.Bookmarks.ShowHidden = true;
+                    changedShowHidden = true;
+                }
+                foreach (dynamic bm in doc.Bookmarks)
+                {
+                    try
+                    {
+                        string bn = Convert.ToString(bm.Name) ?? "";
+                        if (!bn.StartsWith("_WCRef_Bib_")) continue;
+                        dynamic br = bm.Range;
+                        int bStart = Convert.ToInt32(br.Start);
+                        if (bStart < refHeadingEnd || bStart >= refSectionEnd) continue;
+                        int pStart = Convert.ToInt32(br.Paragraphs[1].Range.Start);
+                        string id = bn.Substring("_WCRef_Bib_".Length);
+                        if (id.Length > 0 && !bmByParaStart.ContainsKey(pStart))
+                        {
+                            bmByParaStart[pStart] = id;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (changedShowHidden)
+                {
+                    try { doc.Bookmarks.ShowHidden = prevShowHidden; } catch { }
+                }
+            }
+
+            try
+            {
+                foreach (dynamic p in doc.Range(refHeadingEnd, refSectionEnd).Paragraphs)
+                {
+                    if (result.Count >= 500) break;
+                    try
+                    {
+                        dynamic pr = p.Range;
+                        if (IsRangeInTableFast(pr)) continue;
+                        string raw = (Convert.ToString(pr.Text) ?? "").Replace("\r", "").Replace("\a", "").Trim();
+                        if (raw.Length < 4) continue;
+
+                        string cleaned = Regex.Replace(raw, @"^\s*(?:\[\d+\]|[（(]\d+[）)]|\d+[\.、])\s*", "").Trim();
+                        if (cleaned.Length < 4) continue;
+
+                        ReferenceItem item = new ReferenceItem();
+                        item.RawText = cleaned;
+                        item.Title = cleaned;
+
+                        int pStart = Convert.ToInt32(pr.Start);
+                        string existingId;
+                        if (bmByParaStart.TryGetValue(pStart, out existingId))
+                        {
+                            item.Id = existingId;
+                        }
+
+                        Match dm = Regex.Match(cleaned, @"10\.\d{4,9}/[^\s,;；，。]+");
+                        if (dm.Success)
+                        {
+                            item.Doi = dm.Value.TrimEnd('.', '。', ')', '）');
+                        }
+                        result.Add(item);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return result;
+        }
+
+        private void SyncBibliographyInternal(dynamic doc, List<ReferenceItem> allItems, string style)
+        {
+            if (allItems == null || allItems.Count == 0) return;
+            int refHeadingEnd;
+            int refSectionEnd;
+            FindBibliographyRange(doc, out refHeadingEnd, out refSectionEnd);
+
+            bool hasSectionAfter = false;
+            int insertCursor = -1;
+
+            if (refHeadingEnd > 0)
+            {
+                int docEnd = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
+                hasSectionAfter = (refSectionEnd < docEnd);
+                if (refSectionEnd > refHeadingEnd)
+                {
+                    doc.Range(refHeadingEnd, refSectionEnd).Delete();
+                }
+                insertCursor = refHeadingEnd;
+            }
+            else
+            {
+                int endPos = Convert.ToInt32(doc.Content.End) - 1;
+                dynamic endR = doc.Range(endPos, endPos);
+                endR.InsertParagraphAfter();
+                int headPos = Convert.ToInt32(doc.Content.End) - 1;
+                endR = doc.Range(headPos, headPos);
+                endR.Text = "参考文献";
+                endR.Font.NameFarEast = "黑体";
+                endR.Font.NameAscii = "Times New Roman";
+                endR.Font.Size = 15f;
+                endR.Font.Bold = -1;
+                endR.ParagraphFormat.CharacterUnitFirstLineIndent = 0f;
+                endR.ParagraphFormat.SpaceBefore = 12f;
+                endR.ParagraphFormat.SpaceAfter = 6f;
+                endR.ParagraphFormat.Alignment = WdAlignLeft;
+                insertCursor = Convert.ToInt32(doc.Content.End) - 1;
+            }
+
+            for (int i = 0; i < allItems.Count; i++)
+            {
+                string mark = "[" + (i + 1) + "]";
+                string line = mark + " " + ChineseTypography.FormatReference(allItems[i], style);
+                int lineStart;
+                int lineEnd;
+
+                if (refHeadingEnd > 0 && hasSectionAfter)
+                {
+                    // Insert right before following section (e.g. 致谢/附录) without disturbing it
+                    dynamic insR = doc.Range(insertCursor, insertCursor);
+                    insR.Text = line + "\r";
+                    lineStart = insertCursor;
+                    lineEnd = Math.Max(lineStart, Convert.ToInt32(insR.End) - 1);
+                    insertCursor = Convert.ToInt32(insR.End);
+                }
+                else if (refHeadingEnd > 0)
+                {
+                    // Existing bibliography at end of document
+                    int curEnd = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
+                    int target = Math.Min(insertCursor, curEnd);
+                    dynamic insR = doc.Range(target, target);
+                    insR.Text = (i < allItems.Count - 1) ? (line + "\r") : line;
+                    lineStart = target;
+                    lineEnd = (i < allItems.Count - 1) ? Math.Max(lineStart, Convert.ToInt32(insR.End) - 1) : Convert.ToInt32(insR.End);
+                    insertCursor = Convert.ToInt32(insR.End);
+                }
+                else
+                {
+                    int insPos = Convert.ToInt32(doc.Content.End) - 1;
+                    dynamic ins = doc.Range(insPos, insPos);
+                    ins.InsertParagraphAfter();
+                    lineStart = Convert.ToInt32(doc.Content.End) - 1;
+                    dynamic lr = doc.Range(lineStart, lineStart);
+                    lr.Text = line;
+                    lineEnd = Convert.ToInt32(lr.End);
+                }
+
+                dynamic lineRange = doc.Range(lineStart, lineEnd);
+                lineRange.Font.NameFarEast = "宋体";
+                lineRange.Font.NameAscii = "Times New Roman";
+                lineRange.Font.NameOther = "Times New Roman";
+                lineRange.Font.Size = 10.5f;
+                lineRange.Font.Bold = 0;
+                lineRange.ParagraphFormat.CharacterUnitLeftIndent = 2.0f;
+                lineRange.ParagraphFormat.CharacterUnitFirstLineIndent = -2.0f;
+                lineRange.ParagraphFormat.Alignment = WdAlignJustify;
+                lineRange.ParagraphFormat.LineSpacingRule = WdLineSpaceMultiple;
+                lineRange.ParagraphFormat.LineSpacing = 15f; // 1.25x
+                lineRange.ParagraphFormat.SpaceBefore = 0f;
+                lineRange.ParagraphFormat.SpaceAfter = 2f;
+
+                try
+                {
+                    string key = string.IsNullOrEmpty(allItems[i].Id) ? (i + 1).ToString() : allItems[i].Id;
+                    string bmName = MakeSafeBookmarkName("Bib", key);
+                    EnsureBookmarkOnRange(doc, bmName, doc.Range(lineStart, lineStart + mark.Length));
+                }
+                catch { }
+            }
+        }
+
+        public int PromoteFakeHeadings(DocumentTemplate activeTpl, bool preserveFormat, bool track)
+        {
+            int promoted = 0;
+            ExecuteUndoable("伪标题转正规标题样式", track, true, delegate(dynamic doc)
+            {
+                DocumentTemplate tpl = activeTpl ?? TemplateParser.GetBuiltInTemplates()[0];
+                if (!preserveFormat)
+                {
+                    SyncBuiltinStyle(doc, WdStyleHeading1, tpl.Heading1);
+                    SyncBuiltinStyle(doc, WdStyleHeading2, tpl.Heading2);
+                    SyncBuiltinStyle(doc, WdStyleHeading3, tpl.Heading3);
+                }
+
+                int totalNonEmpty;
+                List<string> lines = ExtractCleanNonTableLines(doc, out totalNonEmpty);
+                List<KeyValuePair<int, string>> candidates = new List<KeyValuePair<int, string>>();
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    string t = lines[i];
+                    if (t.Length > 100) continue;
+                    int detected = ChineseTypography.DetectHeadingLevel(t);
+                    if (detected > 0)
+                    {
+                        candidates.Add(new KeyValuePair<int, string>(detected >= 3 ? 3 : detected, t));
+                    }
+                }
+
+                List<FoundParagraphInfo> found = LocateCandidateLinesFast(doc, candidates);
+                for (int i = 0; i < found.Count; i++)
+                {
+                    try
+                    {
+                        ApplyHeadingLevelToParagraph(doc, found[i].Paragraph, found[i].Level, tpl, preserveFormat);
+                        promoted++;
+                    }
+                    catch { }
+                }
+
+                RenumberDocumentHeadingsInternal(doc);
+            });
+            return promoted;
+        }
+
+        public void UpdateAllFieldsAndToc()
+        {
+            if (!HasActiveDocument()) throw new InvalidOperationException("当前没有打开的 Word 文档。");
+            dynamic doc = _app.ActiveDocument;
+            doc.Fields.Update();
+            int tocCount = (int)doc.TablesOfContents.Count;
+            for (int i = 1; i <= tocCount; i++)
+            {
+                try { doc.TablesOfContents[i].Update(); } catch { }
+            }
+        }
+
+        public string ExportSameDirPdf()
+        {
+            if (!HasActiveDocument()) throw new InvalidOperationException("当前没有打开的 Word 文档。");
+            dynamic doc = _app.ActiveDocument;
+            string fullName = Convert.ToString(doc.FullName) ?? "";
+            if (!fullName.Contains("\\"))
+            {
+                string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                string baseName = Path.GetFileNameWithoutExtension(Convert.ToString(doc.Name));
+                if (string.IsNullOrEmpty(baseName)) baseName = "WordCraft_Export";
+                fullName = Path.Combine(desktop, baseName + ".pdf");
+            }
+            else
+            {
+                fullName = Path.ChangeExtension(fullName, ".pdf");
+            }
+            doc.ExportAsFixedFormat(fullName, WdExportFormatPDF);
+            return fullName;
+        }
+
+        public int AcceptAllRevisions()
+        {
+            if (!HasActiveDocument()) throw new InvalidOperationException("当前没有打开的 Word 文档。");
+            dynamic doc = _app.ActiveDocument;
+            int cnt = (int)doc.Revisions.Count;
+            doc.AcceptAllRevisions();
+            return cnt;
+        }
+
+        public int ClearAllComments()
+        {
+            if (!HasActiveDocument()) throw new InvalidOperationException("当前没有打开的 Word 文档。");
+            dynamic doc = _app.ActiveDocument;
+            int cnt = (int)doc.Comments.Count;
+            doc.DeleteAllComments();
+            return cnt;
+        }
+    }
+}

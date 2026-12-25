@@ -1,0 +1,13 @@
+# Build and release outputs
+dist/
+release/
+bin/
+obj/
+
+# IDE and temporary files
+.vs/
+*.log
+*.pdb
+*.tmp
+*.user
+*.suo

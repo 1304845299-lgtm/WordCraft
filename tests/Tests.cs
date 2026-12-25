@@ -1,0 +1,186 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using WordCraft;
+
+class Program
+{
+    private static void AssertEqual(string label, string expected, string actual)
+    {
+        if (expected != actual)
+        {
+            throw new Exception("FAIL [" + label + "]\nExpected: " + expected + "\nActual:   " + actual);
+        }
+        Console.WriteLine("PASS: " + label);
+    }
+
+    private static void AssertTrue(string label, bool cond)
+    {
+        if (!cond)
+        {
+            throw new Exception("FAIL [" + label + "]");
+        }
+        Console.WriteLine("PASS: " + label);
+    }
+
+    static int Main()
+    {
+        try
+        {
+            // 1. Chinese font sizes
+            AssertEqual("PtToChineseLabel 12 -> 小四", "小四", ChineseTypography.PtToChineseLabel(12.0));
+            AssertEqual("PtToChineseLabel 16 -> 三号", "三号", ChineseTypography.PtToChineseLabel(16.0));
+            AssertEqual("PtToChineseLabel 10.5 -> 五号", "五号", ChineseTypography.PtToChineseLabel(10.5));
+
+            // 2. Merge PDF broken lines
+            string pdf = "这是一段被PDF\n强行切断的句子，\n需要合并。\n\n1 引言\n这是第二段。";
+            string merged = ChineseTypography.MergePdfLineBreaks(pdf);
+            AssertTrue("MergePdfLineBreaks joins broken sentence", merged.Contains("这是一段被PDF强行切断的句子，需要合并。"));
+            AssertTrue("MergePdfLineBreaks preserves heading", merged.Contains("\r1 引言\r这是第二段。"));
+
+            // 3. Clean spaces & blank lines
+            string dirty = "    开头有空格  中间   多个\r\n\r\n\t第二行   ";
+            AssertEqual("CleanSpacesAndBlankLines", "开头有空格 中间 多个\r第二行", ChineseTypography.CleanSpacesAndBlankLines(dirty));
+
+            // 4. Smart Chinese punctuation (protect decimal 3.14 & URL)
+            string punctIn = "测试一下,价格是3.14元,网址是https://example.com/a,b(参考)你好\"世界\"!";
+            string punctOut = ChineseTypography.NormalizeChinesePunctuation(punctIn);
+            AssertTrue("NormalizeChinesePunctuation protects 3.14", punctOut.Contains("3.14"));
+            AssertTrue("NormalizeChinesePunctuation protects URL", punctOut.Contains("https://example.com/a,b"));
+            AssertTrue("NormalizeChinesePunctuation converts commas", punctOut.Contains("测试一下，价格是"));
+            AssertTrue("NormalizeChinesePunctuation converts parens", punctOut.Contains("（参考）"));
+            AssertTrue("NormalizeChinesePunctuation converts quotes", punctOut.Contains("“世界”"));
+
+            // 5. Pangu spacing & FullWidth -> HalfWidth
+            AssertEqual("AddPanguSpacing", "使用 Word 插件提升 2026 年效率", ChineseTypography.AddPanguSpacing("使用Word插件提升2026年效率"));
+            AssertEqual("FullWidthToHalfWidth", "2026年ABC测试，你好", ChineseTypography.FullWidthToHalfWidth("２０２６年ＡＢＣ测试，你好"));
+
+            // 6. BibTeX parsing & Reference formatting
+            string bib = "@article{vaswani2017,\n  author={Vaswani, Ashish and Shazeer, Noam},\n  title={Attention Is All You Need},\n  journal={NeurIPS},\n  year={2017},\n  pages={5998--6008}\n}";
+            List<ReferenceItem> refs = ChineseTypography.ParseBibTeX(bib);
+            AssertTrue("ParseBibTeX count == 1", refs.Count == 1);
+            string gbt = ChineseTypography.FormatReference(refs[0], "GBT7714");
+            string apa = ChineseTypography.FormatReference(refs[0], "APA");
+            string ieee = ChineseTypography.FormatReference(refs[0], "IEEE");
+            AssertTrue("FormatReference GBT7714", gbt.Contains("[J]") && gbt.Contains("5998-6008"));
+            AssertTrue("FormatReference APA", apa.Contains("(2017)."));
+            AssertTrue("FormatReference IEEE", ieee.Contains("pp. 5998-6008"));
+
+            // 7. DOCX Template parser
+            string tempDocx = Path.Combine(Path.GetTempPath(), "wc_test_" + Guid.NewGuid().ToString("N") + ".docx");
+            try
+            {
+                using (ZipArchive zip = ZipFile.Open(tempDocx, ZipArchiveMode.Create))
+                {
+                    ZipArchiveEntry st = zip.CreateEntry("word/styles.xml");
+                    using (StreamWriter sw = new StreamWriter(st.Open()))
+                    {
+                        sw.Write(
+                            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                            "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">" +
+                            "  <w:style w:type=\"paragraph\" w:styleId=\"Normal\">" +
+                            "    <w:name w:val=\"Normal\"/>" +
+                            "    <w:pPr><w:spacing w:line=\"560\" w:lineRule=\"exact\"/><w:ind w:firstLineChars=\"200\"/><w:jc w:val=\"both\"/></w:pPr>" +
+                            "    <w:rPr><w:rFonts w:ascii=\"Times New Roman\" w:eastAsia=\"仿宋_GB2312\"/><w:sz w:val=\"32\"/></w:rPr>" +
+                            "  </w:style>" +
+                            "</w:styles>");
+                    }
+                    ZipArchiveEntry doc = zip.CreateEntry("word/document.xml");
+                    using (StreamWriter sw = new StreamWriter(doc.Open()))
+                    {
+                        sw.Write(
+                            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                            "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">" +
+                            "  <w:body><w:sectPr><w:pgMar w:top=\"2098\" w:right=\"1474\" w:bottom=\"1984\" w:left=\"1587\" w:header=\"851\" w:footer=\"992\"/></w:sectPr></w:body>" +
+                            "</w:document>");
+                    }
+                }
+
+                DocumentTemplate parsed = TemplateParser.ParseDocxTemplate(tempDocx);
+                AssertEqual("TemplateParser EastAsia font", "仿宋_GB2312", parsed.Body.FontEastAsia);
+                AssertEqual("TemplateParser Ascii font", "Times New Roman", parsed.Body.FontAscii);
+                AssertTrue("TemplateParser fontSize 16pt", Math.Abs(parsed.Body.FontSizePt - 16.0) < 0.01);
+                AssertTrue("TemplateParser firstLineChars 2.0", Math.Abs(parsed.Body.FirstLineChars - 2.0) < 0.01);
+                AssertEqual("TemplateParser lineRule exact", "exact", parsed.Body.LineSpacingRule);
+                AssertTrue("TemplateParser exact line 28pt", Math.Abs(parsed.Body.LineSpacingValue - 28.0) < 0.1);
+                AssertTrue("TemplateParser TopMargin ~3.7cm", Math.Abs(parsed.TopMarginCm - 3.7) < 0.08);
+            }
+            finally
+            {
+                if (File.Exists(tempDocx)) File.Delete(tempDocx);
+            }
+
+            // 8. Heading prefix stripping & hierarchical renumbering
+            AssertEqual("StripHeadingPrefix 1.1", "实验背景", ChineseTypography.StripHeadingPrefix("1.1 实验背景"));
+            AssertEqual("StripHeadingPrefix 第一章", "引言", ChineseTypography.StripHeadingPrefix("第一章 引言"));
+            AssertEqual("StripHeadingPrefix 一、", "研究目标", ChineseTypography.StripHeadingPrefix("一、研究目标"));
+
+            List<KeyValuePair<int, string>> headings = new List<KeyValuePair<int, string>>();
+            headings.Add(new KeyValuePair<int, string>(1, "1 引言"));
+            headings.Add(new KeyValuePair<int, string>(1, "1.1 实验背景与数据")); // promoted to H1 -> becomes "2 ..."
+            headings.Add(new KeyValuePair<int, string>(2, "实验细节"));          // -> "2.1 实验细节"
+            headings.Add(new KeyValuePair<int, string>(3, "数据集"));            // -> "2.1.1 数据集"
+            headings.Add(new KeyValuePair<int, string>(1, "2 总结与展望"));      // -> "3 总结与展望"
+            List<string> renum = ChineseTypography.ComputeRenumberedHeadings(headings);
+            AssertEqual("Renumber H1[0]", "1 引言", renum[0]);
+            AssertEqual("Renumber promoted H1[1]", "2 实验背景与数据", renum[1]);
+            AssertEqual("Renumber H2", "2.1 实验细节", renum[2]);
+            AssertEqual("Renumber H3", "2.1.1 数据集", renum[3]);
+            AssertEqual("Renumber shifted H1[2]", "3 总结与展望", renum[4]);
+
+            // 9. Thousands-separator protection in NormalizeChinesePunctuation
+            string thouOut = ChineseTypography.NormalizeChinesePunctuation("超过 4,000 字,效率提升3.14倍!");
+            AssertTrue("NormalizeChinesePunctuation preserves 4,000", thouOut.Contains("4,000") && !thouOut.Contains("4，000"));
+            AssertTrue("NormalizeChinesePunctuation fixes comma after 4,000", thouOut.Contains("4,000 字，效率提升3.14倍！"));
+
+            // 10. Expanded heading recognition (and rejecting body/decimal lines)
+            AssertTrue("DetectHeadingLevel 第一节 -> 2", ChineseTypography.DetectHeadingLevel("第一节 背景介绍") == 2);
+            AssertTrue("DetectHeadingLevel 第 1.1 节 -> 2", ChineseTypography.DetectHeadingLevel("第 1.1 节 研究背景") == 2);
+            AssertTrue("DetectHeadingLevel 第 1.1.1 节 -> 3", ChineseTypography.DetectHeadingLevel("第 1.1.1 节 细节分析") == 3);
+            AssertTrue("DetectHeadingLevel （第 1.1.1 节） -> 3", ChineseTypography.DetectHeadingLevel("（第 1.1.1 节）细节分析") == 3);
+            AssertTrue("DetectHeadingLevel 1. 引言 -> 1", ChineseTypography.DetectHeadingLevel("1. 引言") == 1);
+            AssertTrue("DetectHeadingLevel 1、引言 -> 1", ChineseTypography.DetectHeadingLevel("1、引言") == 1);
+            AssertTrue("DetectHeadingLevel (一) 总体设计 -> 2", ChineseTypography.DetectHeadingLevel("(一) 总体设计") == 2);
+            AssertTrue("DetectHeadingLevel long body rejected", ChineseTypography.DetectHeadingLevel("（第 1.1.1 节）实验表明，当用户按下 Ctrl+A 选中超过 4,000 字的大选区时，极易导致消息队列堆积。") == 0);
+            AssertTrue("DetectHeadingLevel decimal rejected", ChineseTypography.DetectHeadingLevel("3.14 倍效率提升") == 0);
+
+            // 11. Reference library persistence round-trip (backup & restore existing file)
+            string refFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WordCraft", "references.json");
+            bool hadRefFile = File.Exists(refFile);
+            byte[] refBackup = hadRefFile ? File.ReadAllBytes(refFile) : null;
+            try
+            {
+                List<ReferenceItem> testRefs = new List<ReferenceItem>();
+                ReferenceItem r1 = new ReferenceItem();
+                r1.Id = "persist_id_01";
+                r1.Authors = "张明远";
+                r1.Title = "本地文献库持久化测试";
+                r1.Journal = "计算机学报";
+                r1.Year = "2026";
+                r1.Doi = "10.12345/wordcraft.2026.001";
+                testRefs.Add(r1);
+                TemplateParser.SaveReferences(testRefs);
+
+                List<ReferenceItem> loaded = TemplateParser.LoadReferences();
+                AssertTrue("LoadReferences count == 1", loaded.Count == 1);
+                AssertEqual("LoadReferences preserves Id", "persist_id_01", loaded[0].Id);
+                AssertEqual("LoadReferences preserves Chinese title", "本地文献库持久化测试", loaded[0].Title);
+                AssertEqual("LoadReferences preserves DOI", "10.12345/wordcraft.2026.001", loaded[0].Doi);
+            }
+            finally
+            {
+                if (hadRefFile) File.WriteAllBytes(refFile, refBackup);
+                else if (File.Exists(refFile)) File.Delete(refFile);
+            }
+
+            Console.WriteLine("ALL TESTS PASSED");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.ToString());
+            return 1;
+        }
+    }
+}
