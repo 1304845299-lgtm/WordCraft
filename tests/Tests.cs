@@ -174,6 +174,45 @@ class Program
                 else if (File.Exists(refFile)) File.Delete(refFile);
             }
 
+            // 12. ThemeResources XAML parse (including unified ComboBox & ComboBoxItem styles) + system font enumeration
+            Exception uiTestErr = null;
+            int sysFontCount = 0;
+            bool hasCommonFont = false;
+            bool hasComboStyle = false;
+            bool hasComboItemStyle = false;
+            System.Threading.Thread sta = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    System.Windows.ResourceDictionary rd = ThemeResources.GetThemeDictionary();
+                    hasComboStyle = rd.Contains(typeof(System.Windows.Controls.ComboBox));
+                    hasComboItemStyle = rd.Contains(typeof(System.Windows.Controls.ComboBoxItem));
+                    List<string> fonts = MainPanel.GetInstalledSystemFonts();
+                    sysFontCount = fonts.Count;
+                    for (int i = 0; i < fonts.Count; i++)
+                    {
+                        if (string.Equals(fonts[i], "Arial", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(fonts[i], "Times New Roman", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(fonts[i], "Segoe UI", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasCommonFont = true;
+                            break;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    uiTestErr = ex;
+                }
+            });
+            sta.SetApartmentState(System.Threading.ApartmentState.STA);
+            sta.Start();
+            sta.Join();
+            if (uiTestErr != null) throw uiTestErr;
+            AssertTrue("ThemeResources has ComboBox style", hasComboStyle);
+            AssertTrue("ThemeResources has ComboBoxItem style", hasComboItemStyle);
+            AssertTrue("GetInstalledSystemFonts count > 10 (" + sysFontCount + ")", sysFontCount > 10 && hasCommonFont);
+
             Console.WriteLine("ALL TESTS PASSED");
             return 0;
         }

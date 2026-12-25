@@ -17,13 +17,13 @@
    - **参考文献**：可选 DOI 在线解析（Crossref 免费接口）+ 离线导入 BibTeX / 知网文本，GB/T 7714-2015 / APA / IEEE；**自动本地保存**（`%APPDATA%\WordCraft\references.json`）与 **`清空`** 按钮；支持 **`扫描文档文献`**（切换文档时自动静默识别已有 `参考文献` / `References` 列表，更新时保护后续 `致谢` / `附录` 章节）；插入可跳转上标交叉引用 `[N]`。
    - **图片池**：多选本地图片入池，支持 **图名对齐（居中 / 居左）** 及一键应用全文图名；居中插入并自动编号图注；扫描已有图插入可跳转交叉引用与定位。
    - **表格 / 三线表**：粘贴 Excel / CSV 生成学术三线表并快捷调行高，支持 **表题对齐** 与 **表头行对齐（居中 / 居左）**；扫描已有表插入可跳转交叉引用与定位。
-4. **④ 精修格式**：文本清洗（PDF 断行合并、去空格空行、智能中文标点保护 `3.14`、`4,000` 与网址、盘古之白、全角转半角、Title Case），修复选区时自动保留末尾段落标记不串用下一段格式，并支持仅放光标诊断/修复当前段；中西文字体分离与中文字号直选、正文与三线表快捷格式、**「+ 吸取当前格式」**。
-5. **⑤ 标尺微调**：所有滑块均支持 `−`/`+`、直接数字输入与 180ms 防抖（水平缩进字符标尺、垂直段距/行距、表格列宽 `%`、三线表表头/数据行高 `cm`、图片宽度 `cm`、四向页边距）。
+4. **④ 精修格式**：文本清洗（PDF 断行合并、去空格空行、智能中文标点保护 `3.14`、`4,000` 与网址、盘古之白、全角转半角、Title Case），修复选区时自动保留末尾段落标记不串用下一段格式，并支持仅放光标诊断/修复当前段；中西文字体分离（**自动读取系统全部已安装字体**并置顶常用字体）与中文字号直选、正文与三线表快捷格式、**「+ 吸取当前格式」**。
+5. **⑤ 段落设置**：所有滑块均支持 `−`/`+`、直接数字输入与 180ms 防抖（段落缩进、垂直留白与行距、表格列宽比例 `%`、三线表表头/数据行高 `cm`、图片宽度 `cm`、四向页边距），下拉菜单采用统一圆角 Fluent 风格。
 6. **⑥ 收尾导出**：全文图片统一规范、刷新目录与所有域代码、导出同目录 PDF、接受全部修订、清除全部批注。
 
 ## 直接下载安装（推荐，免编译）
 
-1. 在 GitHub Releases 下载最新 `WordCraft-v1.0.0-win-x64.zip` 并解压到固定目录（解压后不要删除该目录）。
+1. 在 GitHub Releases 下载最新 `WordCraft-v1.0.1-win-x64.zip` 并解压到固定目录（解压后不要删除该目录）。
 2. 关闭所有 Microsoft Word 窗口。
 3. 双击解压目录中的 **`install.bat`**（免管理员权限，仅注册当前用户 `HKCU`）。
 4. 重新打开 Word，即可在顶部看到 **「智排工作台」** 选项卡与右侧侧边栏。
@@ -34,7 +34,7 @@
 环境要求：Windows 10/11 64 位、.NET Framework 4.x（系统自带 `csc.exe`）、64 位 Microsoft Word（Office 16+）。
 
 ```powershell
-# 编译并运行单元测试（47 项）
+# 编译并运行单元测试（50 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 # 编译并注册到 Word（仅写 HKCU）
@@ -47,7 +47,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1
 ## 打包发布
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\package.ps1 -Version 1.0.0 -Rebuild
+powershell -NoProfile -ExecutionPolicy Bypass -File .\package.ps1 -Version 1.0.1 -Rebuild
 ```
 
-生成的免编译安装包位于 `release\WordCraft-v1.0.0-win-x64.zip`。
+生成的免编译安装包位于 `release\WordCraft-v1.0.1-win-x64.zip`。

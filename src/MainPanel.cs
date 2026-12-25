@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
@@ -72,8 +73,7 @@ namespace WordCraft
         private TextBox _navFirstIndent;
         private TextBox _navLineSpacing;
 
-        // Ruler tab controls (ALL use NumericSliderHandle!)
-        private RulerControl _rulerVisual;
+        // Paragraph settings tab controls (ALL use NumericSliderHandle!)
         private NumericSliderHandle _nsFirstLine;
         private NumericSliderHandle _nsHanging;
         private NumericSliderHandle _nsLeftIndent;
@@ -288,15 +288,15 @@ namespace WordCraft
             StackPanel titleStack = new StackPanel();
             titleStack.Children.Add(new TextBlock
             {
-                Text = "WordCraft 智排工作台",
+                Text = "WordCraft 智排工作台 v1.0.1",
                 FontSize = 14,
                 FontWeight = FontWeights.Bold,
                 Foreground = Brushes.White
             });
             titleStack.Children.Add(new TextBlock
             {
-                Text = "①模板 → ②标题导航 → ③图表文献 → ④精修 → ⑤标尺 → ⑥收尾",
-                FontSize = 9.2,
+                Text = "①模板 → ②标题导航 → ③图表文献 → ④精修 → ⑤段落设置 → ⑥收尾",
+                FontSize = 9.0,
                 Foreground = new SolidColorBrush(Color.FromRgb(191, 219, 254)),
                 Margin = new Thickness(0, 1, 0, 0)
             });
@@ -389,7 +389,7 @@ namespace WordCraft
                 Margin = new Thickness(8, 6, 8, 2)
             };
             UniformGrid grid = new UniformGrid { Columns = 3, Rows = 2 };
-            string[] labels = new string[] { "① 模板规范", "② 标题导航", "③ 图表文献", "④ 精修格式", "⑤ 标尺微调", "⑥ 收尾导出" };
+            string[] labels = new string[] { "① 模板规范", "② 标题导航", "③ 图表文献", "④ 精修格式", "⑤ 段落设置", "⑥ 收尾导出" };
             _navBtns = new Button[labels.Length];
             for (int i = 0; i < labels.Length; i++)
             {
@@ -521,7 +521,7 @@ namespace WordCraft
                     SetStatus("已同步 " + n + " 个同级标题");
                 });
             }));
-            pw.Children.Add(StyledButton("去 ⑤ 标尺微调 →", "SecondaryBtnStyle", delegate { SelectMainTab(4); }));
+            pw.Children.Add(StyledButton("去 ⑤ 段落设置 →", "SecondaryBtnStyle", delegate { SelectMainTab(4); }));
             presetBody.Children.Add(pw);
             sp.Children.Add(WrapCard(presetBody));
 
@@ -709,20 +709,17 @@ namespace WordCraft
             Button btnSync = StyledButton("读取当前", "SecondaryBtnStyle", delegate { LoadRulerFromWord(); });
             DockPanel.SetDock(btnSync, Dock.Right);
             rHead.Children.Add(btnSync);
-            rHead.Children.Add(SectionTitle("段落水平标尺（支持精确输入）"));
+            rHead.Children.Add(SectionTitle("段落缩进"));
             rBody.Children.Add(rHead);
-
-            _rulerVisual = new RulerControl { Margin = new Thickness(0, 4, 0, 6) };
-            rBody.Children.Add(_rulerVisual);
 
             _nsFirstLine = AddNumericSlider(rBody, "首行缩进 (字)", 0, 6, 0.5, 2.0, delegate(double v) { PushIndentFromSliders(); });
             _nsHanging = AddNumericSlider(rBody, "悬挂缩进 (字)", 0, 6, 0.5, 0.0, delegate(double v) { PushIndentFromSliders(); });
             _nsLeftIndent = AddNumericSlider(rBody, "左缩进 (字)", 0, 10, 0.5, 0.0, delegate(double v) { PushIndentFromSliders(); });
             _nsRightIndent = AddNumericSlider(rBody, "右缩进 (字)", 0, 10, 0.5, 0.0, delegate(double v) { PushIndentFromSliders(); });
 
-            Button btnSyncSimilar = StyledButton("同步此标尺设置到全文同类段落", "SecondaryBtnStyle", delegate
+            Button btnSyncSimilar = StyledButton("同步此段落设置到全文同类段落", "SecondaryBtnStyle", delegate
             {
-                RunAction("同步标尺", delegate
+                RunAction("同步段落设置", delegate
                 {
                     _word.SyncCurrentParagraphRulerToSimilar();
                     SetStatus("已同步到全文同类段落");
@@ -734,7 +731,7 @@ namespace WordCraft
 
             // Vertical spacing card
             StackPanel vBody = new StackPanel();
-            vBody.Children.Add(SectionTitle("垂直留白与行距（支持精确输入）"));
+            vBody.Children.Add(SectionTitle("垂直留白与行距"));
             _nsBeforePt = AddNumericSlider(vBody, "段前距 (磅)", 0, 60, 1, 0, delegate(double v) { PushSpacingFromSliders(); });
             _nsAfterPt = AddNumericSlider(vBody, "段后距 (磅)", 0, 60, 1, 0, delegate(double v) { PushSpacingFromSliders(); });
 
@@ -790,9 +787,9 @@ namespace WordCraft
             thBody.Children.Add(thBtns);
             sp.Children.Add(WrapCard(thBody));
 
-            // Dynamic Image Width ruler
+            // Dynamic Image Width
             _imageRulerPanel = new StackPanel();
-            _imageRulerPanel.Children.Add(SectionTitle("图片宽度标尺（cm）"));
+            _imageRulerPanel.Children.Add(SectionTitle("图片宽度（cm）"));
             _nsImgWidth = AddNumericSlider(_imageRulerPanel, "宽度 (cm)", 2, 18, 0.5, 14, delegate(double v)
             {
                 if (_updatingUi || _imgWidthDebounce == null) return;
@@ -804,7 +801,7 @@ namespace WordCraft
 
             // Margins card
             StackPanel mBody = new StackPanel();
-            mBody.Children.Add(SectionTitle("页面边距标尺（cm）"));
+            mBody.Children.Add(SectionTitle("页面边距（cm）"));
             Grid mGrid = new Grid { Margin = new Thickness(0, 3, 0, 6) };
             mGrid.ColumnDefinitions.Add(new ColumnDefinition());
             mGrid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -1715,7 +1712,6 @@ namespace WordCraft
                 _tbMarginBottom.Text = rs.BottomMarginCm.ToString("0.00");
                 _tbMarginLeft.Text = rs.LeftMarginCm.ToString("0.00");
                 _tbMarginRight.Text = rs.RightMarginCm.ToString("0.00");
-                _rulerVisual.UpdateValues(rs.LeftChars, rs.RightChars, rs.FirstLineChars, rs.HangingChars);
                 _updatingUi = false;
                 BuildTableColsRulerUi(rs.TableColPercents);
                 SetStatus("已同步当前段落、表格行高及页边距数值");
@@ -1723,14 +1719,14 @@ namespace WordCraft
             catch (Exception ex)
             {
                 _updatingUi = false;
-                SetStatus("读取标尺失败: " + ex.Message);
+                SetStatus("读取段落设置失败: " + ex.Message);
             }
         }
 
         private void BuildTableColsRulerUi(double[] pcts)
         {
             _tableColsPanel.Children.Clear();
-            _tableColsPanel.Children.Add(SectionTitle("表格列宽比例标尺（支持精确输入）"));
+            _tableColsPanel.Children.Add(SectionTitle("表格列宽比例"));
             if (pcts == null || pcts.Length == 0)
             {
                 _tableColsPanel.Children.Add(new TextBlock { Text = "光标放入表格任意单元格即可调节各列百分比。", FontSize = 11, Foreground = MutedBrush });
@@ -1759,8 +1755,7 @@ namespace WordCraft
 
         private void PushIndentFromSliders()
         {
-            if (_updatingUi || _rulerVisual == null) return;
-            _rulerVisual.UpdateValues(_nsLeftIndent.Slider.Value, _nsRightIndent.Slider.Value, _nsFirstLine.Slider.Value, _nsHanging.Slider.Value);
+            if (_updatingUi || _nsFirstLine == null) return;
             if (_indentDebounce != null)
             {
                 _indentDebounce.Stop();
@@ -2025,11 +2020,79 @@ namespace WordCraft
             return handle;
         }
 
-        private static ComboBox MakeFontCombo(string[] items, int defaultIndex)
+        private static List<string> _cachedSystemFonts;
+
+        public static List<string> GetInstalledSystemFonts()
         {
-            ComboBox cb = new ComboBox { IsEditable = true, FontSize = 11 };
-            foreach (string it in items) cb.Items.Add(it);
-            cb.SelectedIndex = defaultIndex;
+            if (_cachedSystemFonts != null) return _cachedSystemFonts;
+
+            List<string> list = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            XmlLanguage zhCn = XmlLanguage.GetLanguage("zh-cn");
+            XmlLanguage zhHans = XmlLanguage.GetLanguage("zh-hans");
+
+            try
+            {
+                foreach (FontFamily family in Fonts.SystemFontFamilies)
+                {
+                    string name = "";
+                    try
+                    {
+                        if (family.FamilyNames != null)
+                        {
+                            string loc;
+                            if (family.FamilyNames.TryGetValue(zhCn, out loc) && !string.IsNullOrEmpty(loc)) name = loc;
+                            else if (family.FamilyNames.TryGetValue(zhHans, out loc) && !string.IsNullOrEmpty(loc)) name = loc;
+                        }
+                    }
+                    catch { }
+                    if (string.IsNullOrEmpty(name)) name = family.Source ?? "";
+                    name = name.Trim();
+                    if (name.Length > 0 && seen.Add(name))
+                    {
+                        list.Add(name);
+                    }
+                }
+            }
+            catch { }
+
+            list.Sort(StringComparer.CurrentCultureIgnoreCase);
+            _cachedSystemFonts = list;
+            return list;
+        }
+
+        private static ComboBox MakeFontCombo(string[] pinnedPreferred, int defaultIndex)
+        {
+            ComboBox cb = new ComboBox
+            {
+                IsEditable = true,
+                IsTextSearchEnabled = true,
+                MaxDropDownHeight = 260,
+                FontSize = 11
+            };
+            VirtualizingStackPanel.SetIsVirtualizing(cb, true);
+            VirtualizingStackPanel.SetVirtualizationMode(cb, VirtualizationMode.Recycling);
+
+            HashSet<string> added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (pinnedPreferred != null)
+            {
+                for (int i = 0; i < pinnedPreferred.Length; i++)
+                {
+                    string p = (pinnedPreferred[i] ?? "").Trim();
+                    if (p.Length > 0 && added.Add(p)) cb.Items.Add(p);
+                }
+            }
+
+            List<string> sysFonts = GetInstalledSystemFonts();
+            for (int i = 0; i < sysFonts.Count; i++)
+            {
+                if (added.Add(sysFonts[i])) cb.Items.Add(sysFonts[i]);
+            }
+
+            if (cb.Items.Count > 0)
+            {
+                cb.SelectedIndex = Math.Max(0, Math.Min(defaultIndex, cb.Items.Count - 1));
+            }
             return cb;
         }
 

@@ -1,15 +1,16 @@
 param(
-    [string]$Version = '1.0.0',
-    [switch]$Rebuild
+    [string]$Version = '1.0.1',
+    [switch]$Rebuild,
+    [string]$DllOverride = ''
 )
 
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$dllPath = Join-Path $root 'dist\WordCraft.dll'
+$dllPath = if (-not [string]::IsNullOrEmpty($DllOverride)) { $DllOverride } else { Join-Path $root 'dist\WordCraft.dll' }
 $releaseDir = Join-Path $root 'release'
 
-if ($Rebuild -or -not (Test-Path $dllPath)) {
+if ([string]::IsNullOrEmpty($DllOverride) -and ($Rebuild -or -not (Test-Path $dllPath))) {
     & (Join-Path $root 'build.ps1')
 }
 
