@@ -195,10 +195,11 @@ namespace WordCraft
             }
 
             if (matched == null) return;
-            XElement pPr = matched.Element(W + "pPr");
-            if (pPr != null) ParsePPr(pPr, target);
+            // Parse rPr BEFORE pPr so FontSizePt is known when converting w:beforeLines / w:afterLines!
             XElement rPr = matched.Element(W + "rPr");
             if (rPr != null) ParseRPr(rPr, target);
+            XElement pPr = matched.Element(W + "pPr");
+            if (pPr != null) ParsePPr(pPr, target);
         }
 
         private static void ParseRPr(XElement rPr, StyleRuleSpec target)
@@ -246,10 +247,17 @@ namespace WordCraft
             XElement spacing = pPr.Element(W + "spacing");
             if (spacing != null)
             {
+                double lineRefPt = Math.Max(10.5, target.FontSizePt);
                 string beforeStr = GetAttrString(spacing, W + "before");
-                if (beforeStr.Length > 0) target.SpaceBeforePt = ParseDouble(beforeStr, 0) / 20.0;
+                string beforeLinesStr = GetAttrString(spacing, W + "beforeLines");
+                if (beforeStr.Length > 0) target.SpaceBeforePt = Math.Round(ParseDouble(beforeStr, 0) / 20.0, 1);
+                else if (beforeLinesStr.Length > 0) target.SpaceBeforePt = Math.Round((ParseDouble(beforeLinesStr, 0) / 100.0) * lineRefPt, 1);
+
                 string afterStr = GetAttrString(spacing, W + "after");
-                if (afterStr.Length > 0) target.SpaceAfterPt = ParseDouble(afterStr, 0) / 20.0;
+                string afterLinesStr = GetAttrString(spacing, W + "afterLines");
+                if (afterStr.Length > 0) target.SpaceAfterPt = Math.Round(ParseDouble(afterStr, 0) / 20.0, 1);
+                else if (afterLinesStr.Length > 0) target.SpaceAfterPt = Math.Round((ParseDouble(afterLinesStr, 0) / 100.0) * lineRefPt, 1);
+
                 string lineStr = GetAttrString(spacing, W + "line");
                 string lineRule = GetAttrString(spacing, W + "lineRule").ToLowerInvariant();
                 if (lineStr.Length > 0)
@@ -420,6 +428,79 @@ namespace WordCraft
             string file = Path.Combine(GetDataDir(), "references.json");
             JavaScriptSerializer ser = new JavaScriptSerializer();
             File.WriteAllText(file, ser.Serialize(items ?? new List<ReferenceItem>()), System.Text.Encoding.UTF8);
+        }
+
+        public static List<TocTemplateSpec> GetBuiltInTocTemplates()
+        {
+            List<TocTemplateSpec> list = new List<TocTemplateSpec>();
+
+            TocTemplateSpec t1 = new TocTemplateSpec();
+            t1.Name = "中文学术论文标准目录";
+            t1.TitleText = "目  录";
+            t1.TitleFontEa = "黑体";
+            t1.TitleFontAscii = "Times New Roman";
+            t1.TitleSizePt = 16.0;
+            t1.TitleBold = true;
+            t1.TitleAlign = 1;
+            t1.MaxLevel = 3;
+            t1.LeaderStyle = 1;
+            t1.RightAlignPageNumbers = true;
+            t1.Level1FontEa = "黑体";
+            t1.Level1SizePt = 12.0;
+            t1.Level1Bold = true;
+            t1.Level2FontEa = "宋体";
+            t1.Level2SizePt = 12.0;
+            t1.Level3FontEa = "宋体";
+            t1.Level3SizePt = 12.0;
+            t1.LineSpacingMultiple = 1.5;
+            t1.InsertPageBreakAfter = true;
+            list.Add(t1);
+
+            TocTemplateSpec t2 = new TocTemplateSpec();
+            t2.Name = "简洁现代商务目录";
+            t2.TitleText = "目 录";
+            t2.TitleFontEa = "微软雅黑";
+            t2.TitleFontAscii = "Segoe UI";
+            t2.TitleSizePt = 16.0;
+            t2.TitleBold = true;
+            t2.TitleAlign = 0;
+            t2.MaxLevel = 2;
+            t2.LeaderStyle = 2;
+            t2.RightAlignPageNumbers = true;
+            t2.Level1FontEa = "微软雅黑";
+            t2.Level1SizePt = 12.0;
+            t2.Level1Bold = true;
+            t2.Level2FontEa = "微软雅黑";
+            t2.Level2SizePt = 10.5;
+            t2.Level3FontEa = "微软雅黑";
+            t2.Level3SizePt = 10.5;
+            t2.LineSpacingMultiple = 1.25;
+            t2.InsertPageBreakAfter = true;
+            list.Add(t2);
+
+            TocTemplateSpec t3 = new TocTemplateSpec();
+            t3.Name = "英文 / SCI 目录 (Contents)";
+            t3.TitleText = "Contents";
+            t3.TitleFontEa = "Times New Roman";
+            t3.TitleFontAscii = "Times New Roman";
+            t3.TitleSizePt = 16.0;
+            t3.TitleBold = true;
+            t3.TitleAlign = 1;
+            t3.MaxLevel = 3;
+            t3.LeaderStyle = 1;
+            t3.RightAlignPageNumbers = true;
+            t3.Level1FontEa = "Times New Roman";
+            t3.Level1SizePt = 12.0;
+            t3.Level1Bold = true;
+            t3.Level2FontEa = "Times New Roman";
+            t3.Level2SizePt = 12.0;
+            t3.Level3FontEa = "Times New Roman";
+            t3.Level3SizePt = 12.0;
+            t3.LineSpacingMultiple = 1.25;
+            t3.InsertPageBreakAfter = true;
+            list.Add(t3);
+
+            return list;
         }
     }
 }

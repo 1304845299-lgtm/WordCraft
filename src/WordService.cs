@@ -14,11 +14,14 @@ namespace WordCraft
         private const int WdAlignCenter = 1;
         private const int WdAlignRight = 2;
         private const int WdAlignJustify = 3;
+        private const int WdAlignDistribute = 4;
         private const int WdLineSpaceSingle = 0;
         private const int WdLineSpaceMultiple = 5;
         private const int WdLineSpaceExactly = 4;
         private const int WdLineStyleNone = 0;
         private const int WdLineStyleSingle = 1;
+        private const int WdLineStyleDouble = 7;
+        private const int WdLineStyleThickThinSmallGap = 11;
         private const int WdLineWidth050pt = 4;
         private const int WdLineWidth075pt = 6;
         private const int WdLineWidth150pt = 12;
@@ -42,6 +45,19 @@ namespace WordCraft
         private const int WdStyleHeading3 = -4;
         private const int WdStyleNormal = -1;
         private const int WdStyleTitle = -63;
+        private const int WdStyleTOC1 = -20;
+        private const int WdStyleTOC2 = -21;
+        private const int WdStyleTOC3 = -22;
+        private const int WdHeaderFooterPrimary = 1;
+        private const int WdHeaderFooterFirstPage = 2;
+        private const int WdFieldEmpty = -1;
+        private const int WdFieldPage = 33;
+        private const int WdFieldNumPages = 26;
+        private const int WdTabAlignLeft = 0;
+        private const int WdTabAlignCenter = 1;
+        private const int WdTabAlignRight = 2;
+        private const int WdTabLeaderLines = 3;
+        private const int WdPageBreak = 7;
         private const int WdOMathDisplay = 0;
         private const int WdOMathInline = 1;
         private const int WdPreferredWidthPercent = 2;
@@ -195,15 +211,55 @@ namespace WordCraft
             {
                 if (!HasActiveDocument()) return "none";
                 dynamic sel = _app.Selection;
-                int s = (int)sel.Start;
-                int e = (int)sel.End;
+                int s = 0;
+                int e = 0;
+                int stype = 0;
+                try { s = (int)sel.Start; e = (int)sel.End; } catch { }
+                try { stype = Convert.ToInt32(sel.Type); } catch { }
                 bool tr = (bool)_app.ActiveDocument.TrackRevisions;
-                return s + ":" + e + ":" + (tr ? "1" : "0");
+                return s + ":" + e + ":" + stype + ":" + (tr ? "1" : "0");
             }
             catch
             {
                 return "err";
             }
+        }
+
+        private bool TryDetectSelectedImage(dynamic sel, int selLen, out double widthCm)
+        {
+            widthCm = 0.0;
+            try
+            {
+                if (sel.InlineShapes != null && (int)sel.InlineShapes.Count > 0)
+                {
+                    widthCm = Math.Round(PtToCm(Convert.ToDouble(sel.InlineShapes[1].Width)), 2);
+                    return true;
+                }
+            }
+            catch { }
+            try
+            {
+                if (sel.ShapeRange != null && (int)sel.ShapeRange.Count > 0)
+                {
+                    widthCm = Math.Round(PtToCm(Convert.ToDouble(sel.ShapeRange[1].Width)), 2);
+                    return true;
+                }
+            }
+            catch { }
+            if (selLen <= 2)
+            {
+                try
+                {
+                    dynamic pShapes = sel.Paragraphs[1].Range.InlineShapes;
+                    if (pShapes != null && (int)pShapes.Count > 0)
+                    {
+                        widthCm = Math.Round(PtToCm(Convert.ToDouble(pShapes[1].Width)), 2);
+                        return true;
+                    }
+                }
+                catch { }
+            }
+            return false;
         }
 
         public SelectionSnapshot InspectSelection()
@@ -264,16 +320,12 @@ namespace WordCraft
 
             if (selLen <= 10 || text.IndexOf('\u0001') >= 0)
             {
-                try
+                double imgW;
+                if (TryDetectSelectedImage(sel, selLen, out imgW))
                 {
-                    if (sel.InlineShapes != null && (int)sel.InlineShapes.Count > 0)
-                    {
-                        snap.HasImage = true;
-                        double wPt = Convert.ToDouble(sel.InlineShapes[1].Width);
-                        snap.ImageWidthCm = Math.Round(PtToCm(wPt), 2);
-                    }
+                    snap.HasImage = true;
+                    snap.ImageWidthCm = imgW;
                 }
-                catch { }
             }
 
             if (snap.InTable)
@@ -554,15 +606,12 @@ namespace WordCraft
             }
             catch { }
 
-            try
+            double imgW;
+            if (TryDetectSelectedImage(sel, 0, out imgW))
             {
-                if (sel.InlineShapes != null && (int)sel.InlineShapes.Count > 0)
-                {
-                    rs.HasImage = true;
-                    rs.ImageWidthCm = Math.Round(PtToCm(Convert.ToDouble(sel.InlineShapes[1].Width)), 2);
-                }
+                rs.HasImage = true;
+                rs.ImageWidthCm = imgW;
             }
-            catch { }
 
             return rs;
         }
@@ -703,23 +752,80 @@ namespace WordCraft
             ExecuteUndoable("调整图片尺寸", false, delegate(dynamic doc)
             {
                 dynamic sel = _app.Selection;
-                if (sel.InlineShapes == null || (int)sel.InlineShapes.Count == 0)
+                float targetW = (float)CmToPt(Math.Max(1.0, widthCm));
+                bool resized = false;
+
+                try
+                {
+                    if (sel.InlineShapes != null && (int)sel.InlineShapes.Count > 0)
+                    {
+                        for (int i = 1; i <= (int)sel.InlineShapes.Count; i++)
+                        {
+                            dynamic shape = sel.InlineShapes[i];
+                            shape.LockAspectRatio = -1; // msoTrue
+                            shape.Width = targetW;
+                            if (centerAndClearIndent)
+                            {
+                                dynamic pf = shape.Range.ParagraphFormat;
+                                pf.CharacterUnitFirstLineIndent = 0f;
+                                pf.FirstLineIndent = 0f;
+                                pf.CharacterUnitLeftIndent = 0f;
+                                pf.Alignment = WdAlignCenter;
+                            }
+                            resized = true;
+                        }
+                    }
+                }
+                catch { }
+
+                if (!resized)
+                {
+                    try
+                    {
+                        if (sel.ShapeRange != null && (int)sel.ShapeRange.Count > 0)
+                        {
+                            for (int i = 1; i <= (int)sel.ShapeRange.Count; i++)
+                            {
+                                dynamic shape = sel.ShapeRange[i];
+                                shape.LockAspectRatio = -1;
+                                shape.Width = targetW;
+                                resized = true;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                if (!resized)
+                {
+                    try
+                    {
+                        dynamic pShapes = sel.Paragraphs[1].Range.InlineShapes;
+                        if (pShapes != null && (int)pShapes.Count > 0)
+                        {
+                            for (int i = 1; i <= (int)pShapes.Count; i++)
+                            {
+                                dynamic shape = pShapes[i];
+                                shape.LockAspectRatio = -1;
+                                shape.Width = targetW;
+                                if (centerAndClearIndent)
+                                {
+                                    dynamic pf = shape.Range.ParagraphFormat;
+                                    pf.CharacterUnitFirstLineIndent = 0f;
+                                    pf.FirstLineIndent = 0f;
+                                    pf.CharacterUnitLeftIndent = 0f;
+                                    pf.Alignment = WdAlignCenter;
+                                }
+                                resized = true;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                if (!resized)
                 {
                     throw new InvalidOperationException("请先选中一张图片。");
-                }
-                for (int i = 1; i <= (int)sel.InlineShapes.Count; i++)
-                {
-                    dynamic shape = sel.InlineShapes[i];
-                    shape.LockAspectRatio = -1; // msoTrue
-                    shape.Width = (float)CmToPt(Math.Max(1.0, widthCm));
-                    if (centerAndClearIndent)
-                    {
-                        dynamic pf = shape.Range.ParagraphFormat;
-                        pf.CharacterUnitFirstLineIndent = 0f;
-                        pf.FirstLineIndent = 0f;
-                        pf.CharacterUnitLeftIndent = 0f;
-                        pf.Alignment = WdAlignCenter;
-                    }
                 }
             });
         }
@@ -1626,16 +1732,36 @@ namespace WordCraft
                 string asc = Convert.ToString(st.Font.NameAscii);
                 s.FontEastAsia = string.IsNullOrEmpty(ea) ? fallback.FontEastAsia : ea;
                 s.FontAscii = string.IsNullOrEmpty(asc) ? fallback.FontAscii : asc;
-                s.FontSizePt = SafeDouble(delegate { return Convert.ToDouble(st.Font.Size); }, fallback.FontSizePt);
+                double fSz = SafeDouble(delegate { return Convert.ToDouble(st.Font.Size); }, fallback.FontSizePt);
+                s.FontSizePt = (fSz > 0 && fSz < 400) ? fSz : fallback.FontSizePt;
                 s.Bold = Convert.ToInt32(st.Font.Bold) == -1;
-                s.Alignment = Convert.ToInt32(st.ParagraphFormat.Alignment);
-                s.SpaceBeforePt = SafeDouble(delegate { return Convert.ToDouble(st.ParagraphFormat.SpaceBefore); }, 0);
-                s.SpaceAfterPt = SafeDouble(delegate { return Convert.ToDouble(st.ParagraphFormat.SpaceAfter); }, 0);
+                int align = Convert.ToInt32(st.ParagraphFormat.Alignment);
+                s.Alignment = (align >= 0 && align <= 4) ? align : fallback.Alignment;
+
+                double sb = SafeDouble(delegate { return Convert.ToDouble(st.ParagraphFormat.SpaceBefore); }, 0);
+                if (sb < 0 || sb > 1000) sb = 0;
+                if (sb < 0.05)
+                {
+                    double lub = SafeDouble(delegate { return Convert.ToDouble(st.ParagraphFormat.LineUnitBefore); }, 0);
+                    if (lub > 0 && lub < 100) sb = Math.Round(lub * Math.Max(10.5, s.FontSizePt), 1);
+                }
+                s.SpaceBeforePt = Math.Round(sb, 1);
+
+                double sa = SafeDouble(delegate { return Convert.ToDouble(st.ParagraphFormat.SpaceAfter); }, 0);
+                if (sa < 0 || sa > 1000) sa = 0;
+                if (sa < 0.05)
+                {
+                    double lua = SafeDouble(delegate { return Convert.ToDouble(st.ParagraphFormat.LineUnitAfter); }, 0);
+                    if (lua > 0 && lua < 100) sa = Math.Round(lua * Math.Max(10.5, s.FontSizePt), 1);
+                }
+                s.SpaceAfterPt = Math.Round(sa, 1);
+
                 int rule = Convert.ToInt32(st.ParagraphFormat.LineSpacingRule);
                 double ls = SafeDouble(delegate { return Convert.ToDouble(st.ParagraphFormat.LineSpacing); }, 18);
                 if (rule == WdLineSpaceExactly) { s.LineSpacingRule = "exact"; s.LineSpacingValue = ls; }
                 else { s.LineSpacingRule = "multiple"; s.LineSpacingValue = Math.Round(Math.Max(0.5, ls / 12.0), 2); }
                 double fl = SafeDouble(delegate { return Convert.ToDouble(st.ParagraphFormat.CharacterUnitFirstLineIndent); }, fallback.FirstLineChars);
+                if (fl < -20 || fl > 20) fl = fallback.FirstLineChars;
                 if (fl < 0) s.HangingChars = -fl; else s.FirstLineChars = fl;
                 return s;
             }
@@ -1643,6 +1769,59 @@ namespace WordCraft
             {
                 return fallback;
             }
+        }
+
+        public StyleRuleSpec ReadParagraphStyleAtRangeStart(int rangeStart)
+        {
+            StyleRuleSpec s = new StyleRuleSpec();
+            if (!HasActiveDocument()) return s;
+            try
+            {
+                dynamic doc = _app.ActiveDocument;
+                dynamic r = GetParagraphAtRangeStart(doc, rangeStart).Range;
+                try
+                {
+                    string ea = Convert.ToString(r.Font.NameFarEast);
+                    string asc = Convert.ToString(r.Font.NameAscii);
+                    if (!string.IsNullOrEmpty(ea)) s.FontEastAsia = ea;
+                    if (!string.IsNullOrEmpty(asc)) s.FontAscii = asc;
+                    double fSz = SafeDouble(delegate { return Convert.ToDouble(r.Font.Size); }, 12.0);
+                    if (fSz > 0 && fSz < 400) s.FontSizePt = fSz;
+                    try { s.Bold = Convert.ToInt32(r.Font.Bold) == -1; } catch { }
+                }
+                catch { }
+                try
+                {
+                    dynamic pf = r.ParagraphFormat;
+                    int al = Convert.ToInt32(pf.Alignment);
+                    if (al >= 0 && al <= 4) s.Alignment = al;
+                    double sb = SafeDouble(delegate { return Convert.ToDouble(pf.SpaceBefore); }, 0);
+                    if (sb < 0 || sb > 1000) sb = 0;
+                    if (sb < 0.05)
+                    {
+                        double lub = SafeDouble(delegate { return Convert.ToDouble(pf.LineUnitBefore); }, 0);
+                        if (lub > 0 && lub < 100) sb = Math.Round(lub * Math.Max(10.5, s.FontSizePt), 1);
+                    }
+                    s.SpaceBeforePt = Math.Round(sb, 1);
+                    double sa = SafeDouble(delegate { return Convert.ToDouble(pf.SpaceAfter); }, 0);
+                    if (sa < 0 || sa > 1000) sa = 0;
+                    if (sa < 0.05)
+                    {
+                        double lua = SafeDouble(delegate { return Convert.ToDouble(pf.LineUnitAfter); }, 0);
+                        if (lua > 0 && lua < 100) sa = Math.Round(lua * Math.Max(10.5, s.FontSizePt), 1);
+                    }
+                    s.SpaceAfterPt = Math.Round(sa, 1);
+                    double fl = SafeDouble(delegate { return Convert.ToDouble(pf.CharacterUnitFirstLineIndent); }, 0);
+                    if (fl >= 0 && fl < 20) s.FirstLineChars = Math.Round(fl, 1);
+                    int rule = Convert.ToInt32(pf.LineSpacingRule);
+                    double ls = SafeDouble(delegate { return Convert.ToDouble(pf.LineSpacing); }, 18);
+                    if (rule == WdLineSpaceExactly) { s.LineSpacingRule = "exact"; s.LineSpacingValue = ls; }
+                    else { s.LineSpacingRule = "multiple"; s.LineSpacingValue = Math.Round(Math.Max(0.5, ls / 12.0), 2); }
+                }
+                catch { }
+            }
+            catch { }
+            return s;
         }
 
         public string ApplyTemplateToActiveDoc(DocumentTemplate tpl, bool track)
@@ -1745,7 +1924,7 @@ namespace WordCraft
                 {
                     try
                     {
-                        if (IsEquationLayoutTable(tbl)) continue;
+                        if (IsEquationLayoutTable(tbl) || IsCoverInfoTable(tbl)) continue;
                         if (tpl.ThreeLineTables)
                         {
                             StyleTableAsThreeLine(tbl);
@@ -2679,7 +2858,7 @@ namespace WordCraft
                     try
                     {
                         dynamic tbl = doc.Tables[t];
-                        if (IsEquationLayoutTable(tbl)) continue;
+                        if (IsEquationLayoutTable(tbl) || IsCoverInfoTable(tbl)) continue;
                         int tblStart = Convert.ToInt32(tbl.Range.Start);
                         bool hasCaption = false;
                         if (tblStart > 0)
@@ -2739,7 +2918,7 @@ namespace WordCraft
                     try
                     {
                         dynamic cand = doc.Tables[t];
-                        if (IsEquationLayoutTable(cand)) continue;
+                        if (IsEquationLayoutTable(cand) || IsCoverInfoTable(cand)) continue;
                         int cs = Convert.ToInt32(cand.Range.Start);
                         int dist = Math.Abs(cs - tableRangeStart);
                         if (dist < bestDist)
@@ -4054,6 +4233,984 @@ namespace WordCraft
             {
                 try { doc.TablesOfContents[i].Update(); } catch { }
             }
+        }
+
+        private bool IsCoverInfoTable(dynamic tbl)
+        {
+            try
+            {
+                if (tbl == null) return false;
+                try
+                {
+                    if (string.Equals(Convert.ToString(tbl.Title), "WordCraft_CoverInfo", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                catch { }
+                if ((int)tbl.Columns.Count == 2 &&
+                    Convert.ToInt32(tbl.Borders[WdBorderTop].LineStyle) == WdLineStyleNone &&
+                    Convert.ToInt32(tbl.Borders[WdBorderLeft].LineStyle) == WdLineStyleNone &&
+                    Convert.ToInt32(tbl.Cell(1, 2).Borders[WdBorderBottom].LineStyle) != WdLineStyleNone)
+                {
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private void ApplyTocStylesInternal(dynamic doc, dynamic toc, TocTemplateSpec spec)
+        {
+            try { toc.RightAlignPageNumbers = spec.RightAlignPageNumbers; } catch { }
+            try { toc.TabLeader = spec.LeaderStyle; } catch { }
+
+            int[] tocConsts = new int[] { WdStyleTOC1, WdStyleTOC2, WdStyleTOC3 };
+            string[] fonts = new string[] { spec.Level1FontEa, spec.Level2FontEa, spec.Level3FontEa };
+            double[] sizes = new double[] { spec.Level1SizePt, spec.Level2SizePt, spec.Level3SizePt };
+            bool[] bolds = new bool[] { spec.Level1Bold, false, false };
+
+            for (int i = 0; i < 3; i++)
+            {
+                try
+                {
+                    dynamic st = doc.Styles[tocConsts[i]];
+                    st.Font.NameFarEast = string.IsNullOrEmpty(fonts[i]) ? "宋体" : fonts[i];
+                    st.Font.NameAscii = "Times New Roman";
+                    st.Font.NameOther = "Times New Roman";
+                    st.Font.Size = (float)Math.Max(8.0, sizes[i]);
+                    st.Font.Bold = bolds[i] ? -1 : 0;
+                    st.ParagraphFormat.LineSpacingRule = WdLineSpaceMultiple;
+                    st.ParagraphFormat.LineSpacing = (float)(Math.Max(1.0, spec.LineSpacingMultiple) * 12.0);
+                    st.ParagraphFormat.SpaceBefore = 2f;
+                    st.ParagraphFormat.SpaceAfter = 2f;
+                }
+                catch { }
+            }
+            try { toc.Update(); } catch { }
+        }
+
+        public void InsertStyledTocAtCursor(TocTemplateSpec spec, bool track)
+        {
+            if (spec == null) spec = TemplateParser.GetBuiltInTocTemplates()[0];
+            ExecuteUndoable("生成自动目录", track, true, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                sel.Collapse(WdCollapseStart);
+                try
+                {
+                    dynamic curPara = sel.Paragraphs[1].Range;
+                    string curTxt = (Convert.ToString(curPara.Text) ?? "").Replace("\r", "").Replace("\a", "").Trim();
+                    if (curTxt.Length > 0)
+                    {
+                        int pStart = Convert.ToInt32(curPara.Start);
+                        dynamic br = doc.Range(pStart, pStart);
+                        br.InsertParagraphBefore();
+                        sel.SetRange(pStart, pStart);
+                    }
+                }
+                catch { }
+
+                if (!string.IsNullOrEmpty(spec.TitleText))
+                {
+                    int tStart = Convert.ToInt32(sel.Start);
+                    dynamic tr = doc.Range(tStart, tStart);
+                    tr.Text = spec.TitleText;
+                    tr = doc.Range(tStart, tStart + spec.TitleText.Length);
+                    tr.Font.NameFarEast = string.IsNullOrEmpty(spec.TitleFontEa) ? "黑体" : spec.TitleFontEa;
+                    tr.Font.NameAscii = string.IsNullOrEmpty(spec.TitleFontAscii) ? "Times New Roman" : spec.TitleFontAscii;
+                    tr.Font.Size = (float)Math.Max(10.0, spec.TitleSizePt);
+                    tr.Font.Bold = spec.TitleBold ? -1 : 0;
+                    tr.ParagraphFormat.LeftIndent = 0f;
+                    tr.ParagraphFormat.RightIndent = 0f;
+                    tr.ParagraphFormat.FirstLineIndent = 0f;
+                    tr.ParagraphFormat.CharacterUnitLeftIndent = 0f;
+                    tr.ParagraphFormat.CharacterUnitFirstLineIndent = 0f;
+                    tr.ParagraphFormat.Alignment = spec.TitleAlign;
+                    tr.ParagraphFormat.SpaceBefore = 12f;
+                    tr.ParagraphFormat.SpaceAfter = 12f;
+                    try { tr.ParagraphFormat.OutlineLevel = 10; } catch { } // wdOutlineLevelBodyText
+
+                    int tEnd = tStart + spec.TitleText.Length;
+                    sel.SetRange(tEnd, tEnd);
+                    sel.TypeParagraph();
+                }
+
+                int maxLvl = Math.Max(1, Math.Min(3, spec.MaxLevel));
+                dynamic toc = doc.TablesOfContents.Add(sel.Range, true, 1, maxLvl);
+                ApplyTocStylesInternal(doc, toc, spec);
+
+                if (spec.InsertPageBreakAfter)
+                {
+                    try
+                    {
+                        int afterToc = Convert.ToInt32(toc.Range.End);
+                        int curDocEnd = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
+                        if (afterToc > curDocEnd) afterToc = curDocEnd;
+                        sel.SetRange(afterToc, afterToc);
+                        sel.InsertBreak(WdPageBreak);
+                    }
+                    catch { }
+                }
+            });
+        }
+
+        public int UpdateExistingTocStyle(TocTemplateSpec spec, bool track)
+        {
+            if (spec == null) spec = TemplateParser.GetBuiltInTocTemplates()[0];
+            int count = 0;
+            ExecuteUndoable("更新目录样式", track, true, delegate(dynamic doc)
+            {
+                int total = (int)doc.TablesOfContents.Count;
+                if (total == 0)
+                {
+                    throw new InvalidOperationException("当前文档尚未生成目录，请先点击「在光标处生成目录」。");
+                }
+                for (int i = 1; i <= total; i++)
+                {
+                    ApplyTocStylesInternal(doc, doc.TablesOfContents[i], spec);
+                    count++;
+                }
+            });
+            return count;
+        }
+
+        public double GetActivePrintableWidthCm()
+        {
+            if (!HasActiveDocument()) return 14.65;
+            try
+            {
+                dynamic ps = _app.Selection.Sections[1].PageSetup;
+                double wPt = Convert.ToDouble(ps.PageWidth) - Convert.ToDouble(ps.LeftMargin) - Convert.ToDouble(ps.RightMargin);
+                double cm = PtToCm(wPt);
+                if (cm >= 4.0 && cm <= 50.0) return cm;
+            }
+            catch { }
+            return 14.65;
+        }
+
+        public bool ReadCurrentCoverBlockMetrics(out double leftCm, out double labelWidthCm, out double lineWidthCm, out int labelAlign, out double rowHeightCm)
+        {
+            leftCm = -1.0;
+            labelWidthCm = 4.0;
+            lineWidthCm = 6.5;
+            labelAlign = WdAlignDistribute;
+            rowHeightCm = 1.0;
+            if (!HasActiveDocument()) return false;
+            try
+            {
+                dynamic sel = _app.Selection;
+                if (!IsRangeInTableFast(sel.Range)) return false;
+                dynamic tbl = sel.Range.Tables[1];
+                if (!IsCoverInfoTable(tbl) || (int)tbl.Columns.Count != 2) return false;
+
+                double printableW = GetActivePrintableWidthCm();
+                labelWidthCm = Math.Max(1.2, Math.Min(12.0, PtToCm(Convert.ToDouble(tbl.Columns[1].Width))));
+                lineWidthCm = Math.Max(2.0, Math.Min(16.0, PtToCm(Convert.ToDouble(tbl.Columns[2].Width))));
+                try
+                {
+                    int al = Convert.ToInt32(tbl.Cell(1, 1).Range.ParagraphFormat.Alignment);
+                    if (al == WdAlignLeft || al == WdAlignRight || al == WdAlignDistribute) labelAlign = al;
+                }
+                catch { }
+                try
+                {
+                    double rh = PtToCm(Convert.ToDouble(tbl.Rows[1].Height));
+                    if (rh >= 0.5 && rh <= 4.0) rowHeightCm = rh;
+                }
+                catch { }
+                try
+                {
+                    int rowAlign = Convert.ToInt32(tbl.Rows.Alignment);
+                    if (rowAlign == WdAlignCenter)
+                    {
+                        leftCm = Math.Max(0.0, (printableW - labelWidthCm - lineWidthCm) / 2.0);
+                    }
+                    else
+                    {
+                        leftCm = Math.Max(0.0, PtToCm(Convert.ToDouble(tbl.Rows.LeftIndent)));
+                    }
+                }
+                catch
+                {
+                    leftCm = Math.Max(0.0, (printableW - labelWidthCm - lineWidthCm) / 2.0);
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public void InsertCoverInfoBlock(CoverBlockSpec spec, bool track)
+        {
+            if (spec == null || spec.Fields == null || spec.Fields.Count == 0)
+            {
+                throw new InvalidOperationException("请至少填写一行封面信息字段。");
+            }
+            ExecuteUndoable("插入封面信息栏", track, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                sel.Collapse(WdCollapseEnd);
+                try
+                {
+                    dynamic curPara = sel.Paragraphs[1].Range;
+                    string curTxt = (Convert.ToString(curPara.Text) ?? "").Replace("\r", "").Replace("\a", "").Trim();
+                    if (curTxt.Length > 0)
+                    {
+                        int pEnd = Convert.ToInt32(curPara.End) - 1;
+                        if (pEnd >= 0)
+                        {
+                            doc.Range(pEnd, pEnd).InsertParagraphAfter();
+                            sel.SetRange(pEnd + 1, pEnd + 1);
+                        }
+                    }
+                }
+                catch { }
+
+                int rows = spec.Fields.Count;
+                dynamic tbl = doc.Tables.Add(sel.Range, rows, 2);
+                try { tbl.Title = "WordCraft_CoverInfo"; } catch { }
+                tbl.Borders.Enable = 0;
+                tbl.AllowAutoFit = false;
+                try
+                {
+                    if (spec.LeftOffsetCm >= 0.0)
+                    {
+                        tbl.Rows.Alignment = WdAlignLeft;
+                        tbl.Rows.LeftIndent = (float)CmToPt(spec.LeftOffsetCm);
+                    }
+                    else
+                    {
+                        tbl.Rows.Alignment = WdAlignCenter;
+                        tbl.Rows.LeftIndent = 0f;
+                    }
+                }
+                catch { }
+
+                int maxLabelLen = 2;
+                for (int i = 0; i < rows; i++)
+                {
+                    int l = (spec.Fields[i].Key ?? "").Length;
+                    if (l > maxLabelLen) maxLabelLen = l;
+                }
+                double col1Cm = spec.LabelWidthCm > 0.5
+                    ? Math.Max(1.2, Math.Min(12.0, spec.LabelWidthCm))
+                    : Math.Max(3.2, Math.Min(6.0, maxLabelLen * 0.68 + (spec.WithColon ? 0.6 : 0.3)));
+                double col2Cm = Math.Max(2.0, Math.Min(16.0, spec.UnderlineWidthCm));
+
+                try
+                {
+                    tbl.Columns[1].Width = (float)CmToPt(col1Cm);
+                    tbl.Columns[2].Width = (float)CmToPt(col2Cm);
+                }
+                catch { }
+
+                float rowPt = (float)CmToPt(Math.Max(0.6, Math.Min(3.0, spec.RowHeightCm)));
+                try
+                {
+                    tbl.Range.Rows.HeightRule = 1; // wdRowHeightAtLeast
+                    tbl.Range.Rows.Height = rowPt;
+                }
+                catch { }
+
+                dynamic tr = tbl.Range;
+                tr.Font.NameFarEast = string.IsNullOrEmpty(spec.FontEa) ? "宋体" : spec.FontEa;
+                tr.Font.NameAscii = string.IsNullOrEmpty(spec.FontAscii) ? "Times New Roman" : spec.FontAscii;
+                tr.Font.NameOther = tr.Font.NameAscii;
+                tr.Font.Size = (float)Math.Max(9.0, spec.FontSizePt);
+                tr.ParagraphFormat.LeftIndent = 0f;
+                tr.ParagraphFormat.RightIndent = 0f;
+                tr.ParagraphFormat.FirstLineIndent = 0f;
+                tr.ParagraphFormat.CharacterUnitLeftIndent = 0f;
+                tr.ParagraphFormat.CharacterUnitRightIndent = 0f;
+                tr.ParagraphFormat.CharacterUnitFirstLineIndent = 0f;
+                tr.ParagraphFormat.SpaceBefore = 0f;
+                tr.ParagraphFormat.SpaceAfter = 2f;
+                tr.ParagraphFormat.LineSpacingRule = WdLineSpaceSingle;
+                try { tr.Cells.VerticalAlignment = 3; } catch { } // wdCellAlignVerticalBottom
+
+                for (int r = 0; r < rows; r++)
+                {
+                    string lbl = (spec.Fields[r].Key ?? "").Trim();
+                    string val = (spec.Fields[r].Value ?? "").Trim();
+                    dynamic c1 = tbl.Cell(r + 1, 1);
+                    dynamic c2 = tbl.Cell(r + 1, 2);
+
+                    c1.Range.Text = lbl + (spec.WithColon && lbl.Length > 0 ? "：" : "");
+                    c1.Range.ParagraphFormat.Alignment = spec.LabelAlign;
+
+                    c2.Range.Text = val;
+                    c2.Range.ParagraphFormat.Alignment = spec.ValueCentered ? WdAlignCenter : WdAlignLeft;
+                    dynamic bot = c2.Borders[WdBorderBottom];
+                    bot.LineStyle = WdLineStyleSingle;
+                    bot.LineWidth = WdLineWidth075pt;
+                }
+
+                try
+                {
+                    dynamic firstVal = tbl.Cell(1, 2).Range;
+                    firstVal.Collapse(WdCollapseStart);
+                    sel.SetRange(Convert.ToInt32(firstVal.Start), Convert.ToInt32(firstVal.Start));
+                }
+                catch { }
+            });
+        }
+
+        public void UpdateCurrentCoverInfoBlock(CoverBlockSpec spec, bool track)
+        {
+            if (spec == null) return;
+            ExecuteUndoable("更新封面信息栏", track, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                if (!IsRangeInTableFast(sel.Range))
+                {
+                    throw new InvalidOperationException("请先将光标放入已插入的封面信息栏表格中。");
+                }
+                dynamic tbl = sel.Range.Tables[1];
+                if ((int)tbl.Columns.Count != 2)
+                {
+                    throw new InvalidOperationException("当前表格不是两列封面信息栏，请将光标放入封面信息栏表格内。");
+                }
+
+                tbl.AllowAutoFit = false;
+                try
+                {
+                    if (spec.LeftOffsetCm >= 0.0)
+                    {
+                        tbl.Rows.Alignment = WdAlignLeft;
+                        tbl.Rows.LeftIndent = (float)CmToPt(spec.LeftOffsetCm);
+                    }
+                    else
+                    {
+                        tbl.Rows.Alignment = WdAlignCenter;
+                        tbl.Rows.LeftIndent = 0f;
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    if (spec.LabelWidthCm > 0.5)
+                    {
+                        tbl.Columns[1].Width = (float)CmToPt(Math.Max(1.2, Math.Min(12.0, spec.LabelWidthCm)));
+                    }
+                    if (spec.UnderlineWidthCm > 0.5)
+                    {
+                        tbl.Columns[2].Width = (float)CmToPt(Math.Max(2.0, Math.Min(16.0, spec.UnderlineWidthCm)));
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    float rowPt = (float)CmToPt(Math.Max(0.6, Math.Min(3.0, spec.RowHeightCm)));
+                    tbl.Range.Rows.HeightRule = 1;
+                    tbl.Range.Rows.Height = rowPt;
+                }
+                catch { }
+
+                int rowCount = (int)tbl.Rows.Count;
+                for (int r = 1; r <= rowCount; r++)
+                {
+                    try
+                    {
+                        tbl.Cell(r, 1).Range.ParagraphFormat.Alignment = spec.LabelAlign;
+                        tbl.Cell(r, 2).Range.ParagraphFormat.Alignment = spec.ValueCentered ? WdAlignCenter : WdAlignLeft;
+                    }
+                    catch { }
+                }
+            });
+        }
+
+        public void InsertTabStopUnderlinesAtCursor(List<InlineTabSegment> segments, bool track)
+        {
+            InsertTabStopUnderlinesAtCursor(0.0, segments, track);
+        }
+
+        public void InsertTabStopUnderlinesAtCursor(double leftOffsetCm, List<InlineTabSegment> segments, bool track)
+        {
+            if (segments == null || segments.Count == 0)
+            {
+                throw new InvalidOperationException("请至少保留一个下划线区间。");
+            }
+            ExecuteUndoable("按标尺插入制表下划线", track, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                sel.Collapse(WdCollapseEnd);
+                try
+                {
+                    dynamic curPara = sel.Paragraphs[1].Range;
+                    string curTxt = (Convert.ToString(curPara.Text) ?? "").Replace("\r", "").Replace("\a", "").Trim();
+                    if (curTxt.Length > 0)
+                    {
+                        int pEnd = Convert.ToInt32(curPara.End) - 1;
+                        if (pEnd >= 0)
+                        {
+                            doc.Range(pEnd, pEnd).InsertParagraphAfter();
+                            sel.SetRange(pEnd + 1, pEnd + 1);
+                        }
+                    }
+                }
+                catch { }
+
+                dynamic pf = sel.ParagraphFormat;
+                // Clear CharacterUnit* FIRST so Word does not retain a stale point-based FirstLineIndent (e.g. 22pt from Chinese Normal style)
+                pf.CharacterUnitLeftIndent = 0f;
+                pf.CharacterUnitRightIndent = 0f;
+                pf.CharacterUnitFirstLineIndent = 0f;
+                pf.LeftIndent = (float)CmToPt(Math.Max(0.0, Math.Min(30.0, leftOffsetCm)));
+                pf.RightIndent = 0f;
+                pf.FirstLineIndent = 0f;
+                pf.Alignment = WdAlignLeft;
+                pf.TabStops.ClearAll();
+
+                for (int i = 0; i < segments.Count; i++)
+                {
+                    double cm = Math.Max(0.5, Math.Min(48.0, segments[i].EndCm));
+                    pf.TabStops.Add((float)CmToPt(cm), WdTabAlignLeft, WdTabLeaderLines);
+                }
+
+                sel.Font.Underline = 0;
+                for (int i = 0; i < segments.Count; i++)
+                {
+                    string prefix = segments[i].Prefix ?? "";
+                    string suffix = segments[i].Suffix ?? "";
+                    if (prefix.Length > 0) sel.TypeText(prefix);
+                    sel.TypeText("\t");
+                    if (suffix.Length > 0) sel.TypeText(suffix);
+                }
+            });
+        }
+
+        public void ApplyTabStopsToCurrentParagraph(List<InlineTabSegment> segments, bool track)
+        {
+            ApplyTabStopsToCurrentParagraph(0.0, segments, track);
+        }
+
+        public void ApplyTabStopsToCurrentParagraph(double leftOffsetCm, List<InlineTabSegment> segments, bool track)
+        {
+            if (segments == null || segments.Count == 0)
+            {
+                throw new InvalidOperationException("请至少保留一个下划线区间。");
+            }
+            ExecuteUndoable("更新当前行制表位", track, delegate(dynamic doc)
+            {
+                dynamic pf = _app.Selection.Paragraphs[1].Range.ParagraphFormat;
+                pf.CharacterUnitLeftIndent = 0f;
+                pf.CharacterUnitRightIndent = 0f;
+                pf.CharacterUnitFirstLineIndent = 0f;
+                pf.LeftIndent = (float)CmToPt(Math.Max(0.0, Math.Min(30.0, leftOffsetCm)));
+                pf.RightIndent = 0f;
+                pf.FirstLineIndent = 0f;
+                pf.TabStops.ClearAll();
+                for (int i = 0; i < segments.Count; i++)
+                {
+                    double cm = Math.Max(0.5, Math.Min(48.0, segments[i].EndCm));
+                    pf.TabStops.Add((float)CmToPt(cm), WdTabAlignLeft, WdTabLeaderLines);
+                }
+            });
+        }
+
+        private static void AppendRunWithUnderline(dynamic sel, string text, bool underline)
+        {
+            sel.Font.Underline = underline ? 1 : 0;
+            sel.TypeText(text);
+        }
+
+        public void InsertInlineUnderlineBlank(int charCount, string templatePreset, bool track)
+        {
+            ExecuteUndoable("插入行内下划线填空", track, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                sel.Collapse(WdCollapseEnd);
+                if (templatePreset == "date")
+                {
+                    AppendRunWithUnderline(sel, "\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0", true);
+                    AppendRunWithUnderline(sel, "年", false);
+                    AppendRunWithUnderline(sel, "\u00A0\u00A0\u00A0\u00A0", true);
+                    AppendRunWithUnderline(sel, "月", false);
+                    AppendRunWithUnderline(sel, "\u00A0\u00A0\u00A0\u00A0", true);
+                    AppendRunWithUnderline(sel, "日", false);
+                }
+                else if (templatePreset == "name_id")
+                {
+                    AppendRunWithUnderline(sel, "姓名：", false);
+                    AppendRunWithUnderline(sel, new string('\u00A0', 10), true);
+                    AppendRunWithUnderline(sel, "  学号：", false);
+                    AppendRunWithUnderline(sel, new string('\u00A0', 14), true);
+                }
+                else if (templatePreset == "sign")
+                {
+                    AppendRunWithUnderline(sel, "签字：", false);
+                    AppendRunWithUnderline(sel, new string('\u00A0', 16), true);
+                }
+                else
+                {
+                    int n = Math.Max(2, Math.Min(60, charCount));
+                    AppendRunWithUnderline(sel, new string('\u00A0', n * 2), true);
+                }
+                sel.Font.Underline = 0;
+            });
+        }
+
+        private static int VisualCharWidth(string s)
+        {
+            int w = 0;
+            if (string.IsNullOrEmpty(s)) return 0;
+            for (int i = 0; i < s.Length; i++) w += s[i] > 127 ? 2 : 1;
+            return w;
+        }
+
+        public void WrapSelectionWithUnderline(int minCharUnits, bool track)
+        {
+            ExecuteUndoable("文字加等宽下划线", track, delegate(dynamic doc)
+            {
+                dynamic sel = _app.Selection;
+                int sStart = Convert.ToInt32(sel.Start);
+                int sEnd = Convert.ToInt32(sel.End);
+                if (sEnd <= sStart)
+                {
+                    throw new InvalidOperationException("请先在文档中选中要加下划线的文字。");
+                }
+                string raw = Convert.ToString(doc.Range(sStart, sEnd).Text) ?? "";
+                if (raw.EndsWith("\r")) { sEnd--; raw = raw.Substring(0, raw.Length - 1); }
+                string trimmed = raw.Trim();
+                if (trimmed.Length == 0)
+                {
+                    throw new InvalidOperationException("请先选中非空文字。");
+                }
+
+                int targetUnits = Math.Max(2, Math.Min(60, minCharUnits)) * 2;
+                int padTotal = Math.Max(2, targetUnits - VisualCharWidth(trimmed));
+                int padLeft = padTotal / 2;
+                int padRight = padTotal - padLeft;
+                string padded = new string('\u00A0', padLeft) + trimmed + new string('\u00A0', padRight);
+
+                dynamic target = doc.Range(sStart, sEnd);
+                target.Text = padded;
+                target = doc.Range(sStart, sStart + padded.Length);
+                target.Font.Underline = 1;
+                sel.SetRange(sStart + padded.Length, sStart + padded.Length);
+                sel.Font.Underline = 0;
+            });
+        }
+
+        private void AppendStoryText(dynamic storyObj, string text)
+        {
+            dynamic endR = storyObj.Range;
+            endR.SetRange(Convert.ToInt32(endR.End) - 1, Convert.ToInt32(endR.End) - 1);
+            endR.Text = text;
+        }
+
+        private void AppendStoryField(dynamic doc, dynamic storyObj, int fieldType)
+        {
+            dynamic endR = storyObj.Range;
+            endR.SetRange(Convert.ToInt32(endR.End) - 1, Convert.ToInt32(endR.End) - 1);
+            doc.Fields.Add(endR, fieldType, "", true);
+        }
+
+        private string PrepareHeaderLogoPng(string srcPath, double targetHeightCm)
+        {
+            double clampedCm = Math.Max(0.3, Math.Min(3.0, targetHeightCm <= 0 ? 1.0 : targetHeightCm));
+            string outPath = Path.Combine(Path.GetTempPath(), "wc_hdr_logo_" + Guid.NewGuid().ToString("N") + ".png");
+            using (System.Drawing.Image src = System.Drawing.Image.FromFile(srcPath))
+            {
+                using (System.Drawing.Bitmap bmp = new System.Drawing.Bitmap(src.Width, src.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                {
+                    using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(bmp))
+                    {
+                        g.Clear(System.Drawing.Color.Transparent);
+                        g.DrawImage(src, 0, 0, src.Width, src.Height);
+                    }
+                    float dpi = (float)(bmp.Height / (clampedCm / 2.54));
+                    if (dpi < 10f) dpi = 10f;
+                    bmp.SetResolution(dpi, dpi);
+                    bmp.Save(outPath, System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+            return outPath;
+        }
+
+        private void AppendStoryNumPagesMinusOne(dynamic doc, dynamic storyObj, List<dynamic> innerFields, List<dynamic> outerFields)
+        {
+            dynamic endR = storyObj.Range;
+            endR.SetRange(Convert.ToInt32(endR.End) - 1, Convert.ToInt32(endR.End) - 1);
+            dynamic outerF = doc.Fields.Add(endR, WdFieldEmpty, "=  - 1", false);
+            int insPos = Convert.ToInt32(outerF.Code.Start) + 2;
+            dynamic innerR = storyObj.Range;
+            innerR.SetRange(insPos, insPos);
+            dynamic innerF = doc.Fields.Add(innerR, WdFieldNumPages, "", false);
+            innerFields.Add(innerF);
+            outerFields.Add(outerF);
+        }
+
+        private void ClearStoryHeaderFooterPair(dynamic sec, int hfIndex)
+        {
+            try
+            {
+                dynamic hr = sec.Headers[hfIndex].Range;
+                hr.Text = "";
+                hr.ParagraphFormat.Borders[WdBorderBottom].LineStyle = WdLineStyleNone;
+            }
+            catch { }
+            try
+            {
+                sec.Footers[hfIndex].Range.Text = "";
+            }
+            catch { }
+        }
+
+        public void ApplyHeaderFooter(HeaderFooterSpec spec, bool track)
+        {
+            if (spec == null) return;
+            ExecuteUndoable("设置页眉页脚", track, true, delegate(dynamic doc)
+            {
+                string tempLogoPng = null;
+                List<dynamic> innerFields = new List<dynamic>();
+                List<dynamic> outerFields = new List<dynamic>();
+                List<dynamic> touchedFooters = new List<dynamic>();
+                try
+                {
+                    if (!string.IsNullOrEmpty(spec.LogoFilePath) && File.Exists(spec.LogoFilePath))
+                    {
+                        tempLogoPng = PrepareHeaderLogoPng(spec.LogoFilePath, spec.LogoHeightCm);
+                    }
+
+                    int secCount = (int)doc.Sections.Count;
+                    int startSec = 1;
+                    int endSec = secCount;
+                    bool multiSecExcludeCover = spec.ExcludeCoverPageNumber && spec.ApplyAllSections && secCount >= 2;
+                    bool singleSecExcludeCover = spec.ExcludeCoverPageNumber && !multiSecExcludeCover;
+
+                    if (multiSecExcludeCover)
+                    {
+                        dynamic covSec = doc.Sections[1];
+                        ClearStoryHeaderFooterPair(covSec, WdHeaderFooterPrimary);
+                        ClearStoryHeaderFooterPair(covSec, WdHeaderFooterFirstPage);
+                        startSec = 2;
+                        endSec = secCount;
+                    }
+                    else if (!spec.ApplyAllSections)
+                    {
+                        try
+                        {
+                            int curSecIdx = Convert.ToInt32(_app.Selection.Sections[1].Index);
+                            startSec = curSecIdx;
+                            endSec = curSecIdx;
+                        }
+                        catch { }
+                    }
+
+                    for (int si = startSec; si <= endSec; si++)
+                    {
+                        dynamic sec = doc.Sections[si];
+                        if (multiSecExcludeCover)
+                        {
+                            sec.PageSetup.DifferentFirstPageHeaderFooter = 0;
+                        }
+                        else if (singleSecExcludeCover)
+                        {
+                            sec.PageSetup.DifferentFirstPageHeaderFooter = -1;
+                            ClearStoryHeaderFooterPair(sec, WdHeaderFooterFirstPage);
+                        }
+                        else
+                        {
+                            sec.PageSetup.DifferentFirstPageHeaderFooter = spec.DifferentFirstPage ? -1 : 0;
+                        }
+
+                        // Header
+                        dynamic hdr = sec.Headers[WdHeaderFooterPrimary];
+                        try { hdr.LinkToPrevious = false; } catch { }
+                        double printablePt = 415.0;
+                        try
+                        {
+                            printablePt = Convert.ToDouble(sec.PageSetup.PageWidth)
+                                - Convert.ToDouble(sec.PageSetup.LeftMargin)
+                                - Convert.ToDouble(sec.PageSetup.RightMargin);
+                            if (printablePt < 100.0) printablePt = 415.0;
+                        }
+                        catch { }
+
+                        hdr.Range.Text = "";
+                        try { hdr.Range.ParagraphFormat.TabStops.ClearAll(); } catch { }
+                        string hText = spec.HeaderText ?? "";
+
+                        if (tempLogoPng != null)
+                        {
+                            string pos = string.IsNullOrEmpty(spec.LogoPosition) ? "left" : spec.LogoPosition;
+                            if (pos == "center")
+                            {
+                                dynamic imgR = hdr.Range;
+                                imgR.Collapse(WdCollapseStart);
+                                imgR.InlineShapes.AddPicture(tempLogoPng, false, true);
+                                if (hText.Length > 0) AppendStoryText(hdr, "  " + hText);
+                                hdr.Range.ParagraphFormat.Alignment = WdAlignCenter;
+                            }
+                            else if (pos == "right")
+                            {
+                                if (hText.Length > 0)
+                                {
+                                    dynamic pf = hdr.Range.ParagraphFormat;
+                                    pf.TabStops.Add((float)printablePt, WdTabAlignRight, 0);
+                                    if (spec.HeaderAlign == WdAlignCenter)
+                                    {
+                                        pf.TabStops.Add((float)(printablePt / 2.0), WdTabAlignCenter, 0);
+                                        AppendStoryText(hdr, "\t" + hText + "\t");
+                                    }
+                                    else
+                                    {
+                                        AppendStoryText(hdr, hText + "\t");
+                                    }
+                                    dynamic endR = hdr.Range;
+                                    endR.SetRange(Convert.ToInt32(endR.End) - 1, Convert.ToInt32(endR.End) - 1);
+                                    endR.InlineShapes.AddPicture(tempLogoPng, false, true);
+                                    hdr.Range.ParagraphFormat.Alignment = WdAlignLeft;
+                                }
+                                else
+                                {
+                                    dynamic imgR = hdr.Range;
+                                    imgR.Collapse(WdCollapseStart);
+                                    imgR.InlineShapes.AddPicture(tempLogoPng, false, true);
+                                    hdr.Range.ParagraphFormat.Alignment = WdAlignRight;
+                                }
+                            }
+                            else
+                            {
+                                dynamic imgR = hdr.Range;
+                                imgR.Collapse(WdCollapseStart);
+                                imgR.InlineShapes.AddPicture(tempLogoPng, false, true);
+                                if (hText.Length > 0)
+                                {
+                                    dynamic pf = hdr.Range.ParagraphFormat;
+                                    if (spec.HeaderAlign == WdAlignCenter)
+                                    {
+                                        pf.TabStops.Add((float)(printablePt / 2.0), WdTabAlignCenter, 0);
+                                        AppendStoryText(hdr, "\t" + hText);
+                                    }
+                                    else if (spec.HeaderAlign == WdAlignRight)
+                                    {
+                                        pf.TabStops.Add((float)printablePt, WdTabAlignRight, 0);
+                                        AppendStoryText(hdr, "\t" + hText);
+                                    }
+                                    else
+                                    {
+                                        AppendStoryText(hdr, "  " + hText);
+                                    }
+                                }
+                                hdr.Range.ParagraphFormat.Alignment = WdAlignLeft;
+                            }
+                        }
+                        else
+                        {
+                            hdr.Range.Text = hText;
+                            hdr.Range.ParagraphFormat.Alignment = spec.HeaderAlign;
+                        }
+
+                        dynamic hr = hdr.Range;
+                        hr.Font.NameFarEast = "宋体";
+                        hr.Font.NameAscii = "Times New Roman";
+                        hr.Font.NameOther = "Times New Roman";
+                        hr.Font.Size = (float)Math.Max(7.0, spec.HeaderFontSizePt);
+                        hr.ParagraphFormat.LeftIndent = 0f;
+                        hr.ParagraphFormat.RightIndent = 0f;
+                        hr.ParagraphFormat.FirstLineIndent = 0f;
+                        hr.ParagraphFormat.CharacterUnitFirstLineIndent = 0f;
+
+                        dynamic hBot = hr.ParagraphFormat.Borders[WdBorderBottom];
+                        if (spec.HeaderBorderStyle == "none")
+                        {
+                            hBot.LineStyle = WdLineStyleNone;
+                        }
+                        else if (spec.HeaderBorderStyle == "double")
+                        {
+                            hBot.LineStyle = WdLineStyleDouble;
+                            hBot.LineWidth = WdLineWidth050pt;
+                        }
+                        else if (spec.HeaderBorderStyle == "thick_thin")
+                        {
+                            hBot.LineStyle = WdLineStyleThickThinSmallGap;
+                            hBot.LineWidth = WdLineWidth150pt;
+                        }
+                        else
+                        {
+                            hBot.LineStyle = WdLineStyleSingle;
+                            hBot.LineWidth = WdLineWidth075pt;
+                        }
+
+                        // Footer
+                        dynamic ftr = sec.Footers[WdHeaderFooterPrimary];
+                        try { ftr.LinkToPrevious = false; } catch { }
+                        touchedFooters.Add(ftr);
+
+                        if (multiSecExcludeCover && si == 2)
+                        {
+                            try
+                            {
+                                ftr.PageNumbers.RestartNumberingAtSection = true;
+                                ftr.PageNumbers.StartingNumber = 1;
+                            }
+                            catch { }
+                        }
+                        else if (singleSecExcludeCover)
+                        {
+                            try
+                            {
+                                ftr.PageNumbers.RestartNumberingAtSection = true;
+                                ftr.PageNumbers.StartingNumber = 0;
+                            }
+                            catch { }
+                        }
+                        else if (!spec.ExcludeCoverPageNumber)
+                        {
+                            try { ftr.PageNumbers.RestartNumberingAtSection = false; } catch { }
+                        }
+
+                        dynamic fr = ftr.Range;
+                        fr.Text = "";
+                        if (!string.IsNullOrEmpty(spec.FooterText))
+                        {
+                            AppendStoryText(ftr, spec.FooterText.Trim() + (spec.PageNumberStyle == "none" ? "" : "   "));
+                        }
+
+                        bool useNumPagesMinusOne = multiSecExcludeCover || singleSecExcludeCover;
+                        string pns = spec.PageNumberStyle ?? "dash";
+                        if (pns == "dash")
+                        {
+                            AppendStoryText(ftr, "- ");
+                            AppendStoryField(doc, ftr, WdFieldPage);
+                            AppendStoryText(ftr, " -");
+                        }
+                        else if (pns == "plain")
+                        {
+                            AppendStoryField(doc, ftr, WdFieldPage);
+                        }
+                        else if (pns == "cn")
+                        {
+                            AppendStoryText(ftr, "第 ");
+                            AppendStoryField(doc, ftr, WdFieldPage);
+                            AppendStoryText(ftr, " 页");
+                        }
+                        else if (pns == "cn_total")
+                        {
+                            AppendStoryText(ftr, "第 ");
+                            AppendStoryField(doc, ftr, WdFieldPage);
+                            AppendStoryText(ftr, " 页 / 共 ");
+                            if (useNumPagesMinusOne) AppendStoryNumPagesMinusOne(doc, ftr, innerFields, outerFields);
+                            else AppendStoryField(doc, ftr, WdFieldNumPages);
+                            AppendStoryText(ftr, " 页");
+                        }
+                        else if (pns == "slash")
+                        {
+                            AppendStoryField(doc, ftr, WdFieldPage);
+                            AppendStoryText(ftr, " / ");
+                            if (useNumPagesMinusOne) AppendStoryNumPagesMinusOne(doc, ftr, innerFields, outerFields);
+                            else AppendStoryField(doc, ftr, WdFieldNumPages);
+                        }
+
+                        dynamic frFinal = ftr.Range;
+                        frFinal.Font.NameFarEast = "宋体";
+                        frFinal.Font.NameAscii = "Times New Roman";
+                        frFinal.Font.NameOther = "Times New Roman";
+                        frFinal.Font.Size = 9f;
+                        frFinal.ParagraphFormat.LeftIndent = 0f;
+                        frFinal.ParagraphFormat.RightIndent = 0f;
+                        frFinal.ParagraphFormat.FirstLineIndent = 0f;
+                        frFinal.ParagraphFormat.CharacterUnitFirstLineIndent = 0f;
+                        frFinal.ParagraphFormat.Alignment = spec.FooterAlign;
+                        try { frFinal.Fields.Update(); } catch { }
+                    }
+
+                    if (innerFields.Count > 0)
+                    {
+                        try { doc.Repaginate(); } catch { }
+                        for (int i = 0; i < innerFields.Count; i++)
+                        {
+                            try { innerFields[i].Update(); } catch { }
+                        }
+                        for (int i = 0; i < outerFields.Count; i++)
+                        {
+                            try { outerFields[i].Update(); } catch { }
+                        }
+                        for (int i = 0; i < touchedFooters.Count; i++)
+                        {
+                            try { touchedFooters[i].Range.Fields.Update(); } catch { }
+                        }
+                    }
+                }
+                finally
+                {
+                    if (tempLogoPng != null)
+                    {
+                        try { if (File.Exists(tempLogoPng)) File.Delete(tempLogoPng); } catch { }
+                    }
+                }
+            });
+        }
+
+        public void ClearHeaderFooter(bool headerOnly, bool allSections, bool track)
+        {
+            ExecuteUndoable(headerOnly ? "清除页眉" : "清除页眉页脚", track, true, delegate(dynamic doc)
+            {
+                int startSec = 1;
+                int endSec = (int)doc.Sections.Count;
+                if (!allSections)
+                {
+                    try
+                    {
+                        int curSecIdx = Convert.ToInt32(_app.Selection.Sections[1].Index);
+                        startSec = curSecIdx;
+                        endSec = curSecIdx;
+                    }
+                    catch { }
+                }
+                for (int si = startSec; si <= endSec; si++)
+                {
+                    dynamic sec = doc.Sections[si];
+                    dynamic hr = sec.Headers[WdHeaderFooterPrimary].Range;
+                    hr.Text = "";
+                    try { hr.ParagraphFormat.Borders[WdBorderBottom].LineStyle = WdLineStyleNone; } catch { }
+                    if (!headerOnly)
+                    {
+                        sec.Footers[WdHeaderFooterPrimary].Range.Text = "";
+                    }
+                }
+            });
+        }
+
+        public HeaderFooterSpec ReadCurrentHeaderFooter()
+        {
+            HeaderFooterSpec spec = new HeaderFooterSpec();
+            if (!HasActiveDocument()) return spec;
+            try
+            {
+                dynamic sec = _app.Selection.Sections[1];
+                spec.DifferentFirstPage = Convert.ToInt32(sec.PageSetup.DifferentFirstPageHeaderFooter) != 0;
+                dynamic hr = sec.Headers[WdHeaderFooterPrimary].Range;
+                spec.HeaderText = (Convert.ToString(hr.Text) ?? "").Replace("\r", "").Trim();
+                int ha = Convert.ToInt32(hr.ParagraphFormat.Alignment);
+                spec.HeaderAlign = (ha >= 0 && ha <= 2) ? ha : 1;
+            }
+            catch { }
+            return spec;
+        }
+
+        public string GetDocumentTitleText()
+        {
+            if (!HasActiveDocument()) return "";
+            try
+            {
+                dynamic doc = _app.ActiveDocument;
+                int maxP = Math.Min((int)doc.Paragraphs.Count, 15);
+                for (int i = 1; i <= maxP; i++)
+                {
+                    string t = (Convert.ToString(doc.Paragraphs[i].Range.Text) ?? "").Replace("\r", "").Replace("\a", "").Trim();
+                    if (t.Length > 0 && t.Length <= 80) return t;
+                }
+            }
+            catch { }
+            return "";
         }
 
         public string ExportSameDirPdf()

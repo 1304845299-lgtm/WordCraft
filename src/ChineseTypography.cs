@@ -363,6 +363,12 @@ namespace WordCraft
                 delegate(Match m) { return m.Value.ToUpperInvariant(); });
         }
 
+        public static string ToUpperCase(string input)
+        {
+            if (string.IsNullOrEmpty(input)) return "";
+            return input.ToUpperInvariant();
+        }
+
         public static List<ReferenceItem> ParseBibTeX(string raw)
         {
             List<ReferenceItem> list = new List<ReferenceItem>();

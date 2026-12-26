@@ -72,6 +72,48 @@ namespace WordCraft
         private ComboBox _navAlign;
         private TextBox _navFirstIndent;
         private TextBox _navLineSpacing;
+        private TextBox _navSpaceBefore;
+        private TextBox _navSpaceAfter;
+
+        // TOC generator controls
+        private List<TocTemplateSpec> _tocTemplates;
+        private ComboBox _cbTocPreset;
+        private TextBox _tbTocTitle;
+        private ComboBox _cbTocMaxLevel;
+        private ComboBox _cbTocLeader;
+        private ComboBox _cbTocL1Font;
+        private ComboBox _cbTocL2Font;
+        private ComboBox _cbTocSize;
+        private TextBox _tbTocLineSpacing;
+        private CheckBox _chkTocL1Bold;
+        private CheckBox _chkTocRightAlign;
+        private CheckBox _chkTocPageBreak;
+
+        // Cover & Header/Footer tab controls
+        private ComboBox _cbCoverPreset;
+        private TextBox _tbCoverFields;
+        private ComboBox _cbCoverLabelAlign;
+        private TextBox _tbCoverWidthCm;
+        private TextBox _tbCoverRowHeightCm;
+        private ComboBox _cbCoverSize;
+        private CheckBox _chkCoverValCenter;
+        private CheckBox _chkCoverColon;
+        private TextBox _tbInlineUnderChars;
+        private TextBox _tbHeaderText;
+        private ComboBox _cbHeaderAlign;
+        private ComboBox _cbHeaderBorder;
+        private ComboBox _cbHeaderSize;
+        private ComboBox _cbPageNumStyle;
+        private ComboBox _cbFooterAlign;
+        private TextBox _tbFooterText;
+        private CheckBox _chkDiffFirstPage;
+        private CheckBox _chkAllSections;
+        private CheckBox _chkExcludeCoverNum;
+        private string _headerLogoPath = "";
+        private TextBlock _lblHeaderLogoName;
+        private TextBox _tbHeaderLogoHeightCm;
+        private ComboBox _cbHeaderLogoPos;
+        private CoverRulerWindow _rulerWindow;
 
         // Paragraph settings tab controls (ALL use NumericSliderHandle!)
         private NumericSliderHandle _nsFirstLine;
@@ -86,7 +128,9 @@ namespace WordCraft
         private NumericSliderHandle _nsHeaderRowH;
         private NumericSliderHandle _nsDataRowH;
         private CheckBox _chkExactRowH;
+        private Border _imageRulerCard;
         private StackPanel _imageRulerPanel;
+        private TextBlock _lblImgSelectionHint;
         private NumericSliderHandle _nsImgWidth;
         private TextBox _tbMarginTop;
         private TextBox _tbMarginBottom;
@@ -236,8 +280,8 @@ namespace WordCraft
                 WrapScroll(BuildTemplateTab()),
                 WrapScroll(BuildNavTab()),
                 BuildAssetsTab(),
-                WrapScroll(BuildQuickTab()),
-                WrapScroll(BuildRulerTab()),
+                WrapScroll(BuildRefineAndParagraphTab()),
+                WrapScroll(BuildCoverAndHeaderTab()),
                 WrapScroll(BuildFinalizeTab())
             };
             for (int i = 0; i < _navViews.Length; i++) viewsHost.Children.Add(_navViews[i]);
@@ -299,14 +343,14 @@ namespace WordCraft
             StackPanel titleStack = new StackPanel();
             titleStack.Children.Add(new TextBlock
             {
-                Text = "WordCraft 智排工作台 v1.1.0",
+                Text = "WordCraft 智排工作台 v1.2.0",
                 FontSize = 14,
                 FontWeight = FontWeights.Bold,
                 Foreground = Brushes.White
             });
             titleStack.Children.Add(new TextBlock
             {
-                Text = "①模板 → ②标题导航 → ③图表公式 → ④精修 → ⑤段落设置 → ⑥收尾",
+                Text = "①模板 → ②标题目录 → ③图表公式 → ④精修段落 → ⑤封面页眉 → ⑥收尾",
                 FontSize = 9.0,
                 Foreground = new SolidColorBrush(Color.FromRgb(191, 219, 254)),
                 Margin = new Thickness(0, 1, 0, 0)
@@ -334,6 +378,8 @@ namespace WordCraft
             Button btnRefresh = StyledButton("刷新", "SecondaryBtnStyle", delegate { PollWordSelection(true); });
             btnRefresh.Padding = new Thickness(7, 1, 7, 1);
             btnRefresh.FontSize = 10;
+            btnRefresh.Margin = new Thickness(0);
+            btnRefresh.VerticalAlignment = VerticalAlignment.Center;
             DockPanel.SetDock(btnRefresh, Dock.Right);
             topRow.Children.Add(btnRefresh);
             topRow.Children.Add(_inspectorKind);
@@ -372,6 +418,8 @@ namespace WordCraft
                 });
             });
             btnFix.Padding = new Thickness(8, 3, 8, 3);
+            btnFix.Margin = new Thickness(0);
+            btnFix.VerticalAlignment = VerticalAlignment.Center;
             DockPanel.SetDock(btnFix, Dock.Right);
             diagRow.Children.Add(btnFix);
 
@@ -400,7 +448,7 @@ namespace WordCraft
                 Margin = new Thickness(8, 6, 8, 2)
             };
             UniformGrid grid = new UniformGrid { Columns = 3, Rows = 2 };
-            string[] labels = new string[] { "① 模板规范", "② 标题导航", "③ 图表公式", "④ 精修格式", "⑤ 段落设置", "⑥ 收尾导出" };
+            string[] labels = new string[] { "① 模板规范", "② 标题导航", "③ 图表公式", "④ 精修段落", "⑤ 封面页眉", "⑥ 收尾导出" };
             _navBtns = new Button[labels.Length];
             for (int i = 0; i < labels.Length; i++)
             {
@@ -427,6 +475,10 @@ namespace WordCraft
                 _navViews[i].Visibility = (i == index) ? Visibility.Visible : Visibility.Collapsed;
             }
             if (index == 1) RefreshNavigatorOutline();
+            if (index == 1)
+            {
+                PollWordSelection(true);
+            }
             if (index == 2)
             {
                 try
@@ -440,7 +492,11 @@ namespace WordCraft
                 }
                 catch { }
             }
-            if (index == 4) LoadRulerFromWord();
+            if (index == 3) LoadRulerFromWord();
+            if (index == 4 && _tbHeaderText != null && _tbHeaderText.Text.Length == 0)
+            {
+                LoadHeaderFooterSilent();
+            }
         }
 
         private void SelectAssetSubTab(int index)
@@ -449,6 +505,10 @@ namespace WordCraft
             {
                 _assetSubBtns[i].Style = (Style)Resources[i == index ? "NavTabBtnActiveStyle" : "NavTabBtnStyle"];
                 _assetSubViews[i].Visibility = (i == index) ? Visibility.Visible : Visibility.Collapsed;
+            }
+            if (index == 1)
+            {
+                PollWordSelection(true);
             }
             if (index == 2)
             {
@@ -475,7 +535,8 @@ namespace WordCraft
             cw.Children.Add(ChipButton("中英加空格", delegate { RunTransform("中英加空格", ChineseTypography.AddPanguSpacing); }));
             cw.Children.Add(ChipButton("中英去空格", delegate { RunTransform("中英去空格", ChineseTypography.RemovePanguSpacing); }));
             cw.Children.Add(ChipButton("全角→半角", delegate { RunTransform("全角转半角", ChineseTypography.FullWidthToHalfWidth); }));
-            cw.Children.Add(ChipButton("Title Case", delegate { RunTransform("标题大写", ChineseTypography.ToTitleCase); }));
+            cw.Children.Add(ChipButton("英文首字母大写", delegate { RunTransform("英文首字母大写", ChineseTypography.ToTitleCase); }));
+            cw.Children.Add(ChipButton("英文全部大写", delegate { RunTransform("英文全部大写", ChineseTypography.ToUpperCase); }));
             cleanBody.Children.Add(cw);
             sp.Children.Add(WrapCard(cleanBody));
 
@@ -637,9 +698,12 @@ namespace WordCraft
                     RefreshNavigatorOutline();
                 });
             });
+            btnRenumber.Margin = new Thickness(0);
+            btnRenumber.VerticalAlignment = VerticalAlignment.Center;
             DockPanel.SetDock(btnRenumber, Dock.Right);
             Button btnScan = StyledButton("扫描结构", "PrimaryBtnStyle", delegate { RefreshNavigatorOutline(); });
             btnScan.Margin = new Thickness(0, 0, 4, 0);
+            btnScan.VerticalAlignment = VerticalAlignment.Center;
             DockPanel.SetDock(btnScan, Dock.Right);
             nh.Children.Add(btnRenumber);
             nh.Children.Add(btnScan);
@@ -704,18 +768,482 @@ namespace WordCraft
             Grid.SetColumn(_navBold, 3); eg2.Children.Add(_navBold);
             edCard.Children.Add(eg2);
 
+            // Row 3: Space Before & Space After (pt)
+            StackPanel spRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 7) };
+            spRow.Children.Add(new TextBlock { Text = "段前(磅)", VerticalAlignment = VerticalAlignment.Center, FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 0, 4, 0) });
+            _navSpaceBefore = new TextBox { Width = 44, Text = "0", VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+            spRow.Children.Add(_navSpaceBefore);
+            spRow.Children.Add(new TextBlock { Text = "段后(磅)", VerticalAlignment = VerticalAlignment.Center, FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 0, 4, 0) });
+            _navSpaceAfter = new TextBox { Width = 44, Text = "0", VerticalContentAlignment = VerticalAlignment.Center };
+            spRow.Children.Add(_navSpaceAfter);
+            edCard.Children.Add(spRow);
+
             WrapPanel eb = new WrapPanel();
             eb.Children.Add(StyledButton("仅修改当前项", "PrimaryBtnStyle", delegate { ApplyNavEditor(false); }));
             eb.Children.Add(StyledButton("应用到全部同级", "SecondaryBtnStyle", delegate { ApplyNavEditor(true); }));
             edCard.Children.Add(eb);
             sp.Children.Add(WrapCard(edCard));
 
+            // TOC Generator Card (built-in templates + fully editable!)
+            StackPanel tocCard = new StackPanel();
+            tocCard.Children.Add(SectionTitle("自动生成目录（内置模板 + 可自定义）"));
+            _tocTemplates = TemplateParser.GetBuiltInTocTemplates();
+            _cbTocPreset = new ComboBox { Margin = new Thickness(0, 2, 0, 6) };
+            for (int ti = 0; ti < _tocTemplates.Count; ti++) _cbTocPreset.Items.Add(_tocTemplates[ti].Name);
+            _cbTocPreset.SelectionChanged += delegate
+            {
+                if (_cbTocPreset.SelectedIndex >= 0 && _cbTocPreset.SelectedIndex < _tocTemplates.Count)
+                {
+                    LoadTocPresetToUi(_tocTemplates[_cbTocPreset.SelectedIndex]);
+                }
+            };
+            tocCard.Children.Add(_cbTocPreset);
+
+            Grid tg1 = new Grid { Margin = new Thickness(0, 0, 0, 5) };
+            tg1.ColumnDefinitions.Add(new ColumnDefinition());
+            tg1.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
+            tg1.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
+            StackPanel tTitleW = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            tTitleW.Children.Add(new TextBlock { Text = "目录标题", FontSize = 10, Foreground = MutedBrush });
+            _tbTocTitle = new TextBox { Text = "目  录", Margin = new Thickness(0, 1, 0, 0) };
+            tTitleW.Children.Add(_tbTocTitle);
+            Grid.SetColumn(tTitleW, 0); tg1.Children.Add(tTitleW);
+
+            StackPanel tLvlW = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            tLvlW.Children.Add(new TextBlock { Text = "显示层级", FontSize = 10, Foreground = MutedBrush });
+            _cbTocMaxLevel = new ComboBox { Margin = new Thickness(0, 1, 0, 0) };
+            _cbTocMaxLevel.Items.Add("1 级"); _cbTocMaxLevel.Items.Add("2 级"); _cbTocMaxLevel.Items.Add("3 级");
+            tLvlW.Children.Add(_cbTocMaxLevel);
+            Grid.SetColumn(tLvlW, 1); tg1.Children.Add(tLvlW);
+
+            StackPanel tLeadW = new StackPanel();
+            tLeadW.Children.Add(new TextBlock { Text = "前导符", FontSize = 10, Foreground = MutedBrush });
+            _cbTocLeader = new ComboBox { Margin = new Thickness(0, 1, 0, 0) };
+            _cbTocLeader.Items.Add("点线 ..."); _cbTocLeader.Items.Add("虚线 ---"); _cbTocLeader.Items.Add("无");
+            tLeadW.Children.Add(_cbTocLeader);
+            Grid.SetColumn(tLeadW, 2); tg1.Children.Add(tLeadW);
+            tocCard.Children.Add(tg1);
+
+            Grid tg2 = new Grid { Margin = new Thickness(0, 0, 0, 5) };
+            tg2.ColumnDefinitions.Add(new ColumnDefinition());
+            tg2.ColumnDefinitions.Add(new ColumnDefinition());
+            tg2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
+            tg2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+            StackPanel l1W = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            l1W.Children.Add(new TextBlock { Text = "一级字体", FontSize = 10, Foreground = MutedBrush });
+            _cbTocL1Font = MakeFontCombo(new string[] { "黑体", "宋体", "微软雅黑", "Times New Roman" }, 0);
+            l1W.Children.Add(_cbTocL1Font);
+            Grid.SetColumn(l1W, 0); tg2.Children.Add(l1W);
+
+            StackPanel l2W = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            l2W.Children.Add(new TextBlock { Text = "二三级字体", FontSize = 10, Foreground = MutedBrush });
+            _cbTocL2Font = MakeFontCombo(new string[] { "宋体", "黑体", "微软雅黑", "Times New Roman" }, 0);
+            l2W.Children.Add(_cbTocL2Font);
+            Grid.SetColumn(l2W, 1); tg2.Children.Add(l2W);
+
+            StackPanel szW = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            szW.Children.Add(new TextBlock { Text = "字号", FontSize = 10, Foreground = MutedBrush });
+            _cbTocSize = MakeSizeCombo(9); // 小四
+            szW.Children.Add(_cbTocSize);
+            Grid.SetColumn(szW, 2); tg2.Children.Add(szW);
+
+            StackPanel lsW = new StackPanel();
+            lsW.Children.Add(new TextBlock { Text = "倍距", FontSize = 10, Foreground = MutedBrush });
+            _tbTocLineSpacing = new TextBox { Text = "1.5", Margin = new Thickness(0, 1, 0, 0) };
+            lsW.Children.Add(_tbTocLineSpacing);
+            Grid.SetColumn(lsW, 3); tg2.Children.Add(lsW);
+            tocCard.Children.Add(tg2);
+
+            WrapPanel tocOpts = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            _chkTocL1Bold = new CheckBox { Content = "一级加粗", IsChecked = true, FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 0, 10, 0) };
+            _chkTocRightAlign = new CheckBox { Content = "页码右对齐", IsChecked = true, FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 0, 10, 0) };
+            _chkTocPageBreak = new CheckBox { Content = "目录后分页", IsChecked = true, FontSize = 10.5, Foreground = MutedBrush };
+            tocOpts.Children.Add(_chkTocL1Bold);
+            tocOpts.Children.Add(_chkTocRightAlign);
+            tocOpts.Children.Add(_chkTocPageBreak);
+            tocCard.Children.Add(tocOpts);
+
+            WrapPanel tocBtns = new WrapPanel();
+            tocBtns.Children.Add(StyledButton("在光标处生成目录", "PrimaryBtnStyle", delegate
+            {
+                RunAction("生成目录", delegate
+                {
+                    TocTemplateSpec spec = ReadTocSpecFromUi();
+                    _word.InsertStyledTocAtCursor(spec, _trackToggle.IsChecked == true);
+                    SetStatus("已按「" + spec.Name + "」生成自动目录（支持 Ctrl+点击跳转）");
+                });
+            }));
+            tocBtns.Children.Add(StyledButton("更新已有目录样式", "SecondaryBtnStyle", delegate
+            {
+                RunAction("更新目录样式", delegate
+                {
+                    TocTemplateSpec spec = ReadTocSpecFromUi();
+                    int cnt = _word.UpdateExistingTocStyle(spec, _trackToggle.IsChecked == true);
+                    SetStatus("已更新文档中 " + cnt + " 个目录的样式与页码");
+                });
+            }));
+            tocCard.Children.Add(tocBtns);
+            _cbTocPreset.SelectedIndex = 0;
+            sp.Children.Add(WrapCard(tocCard));
+
             Border nextRow = new Border { Margin = new Thickness(0, 2, 0, 4) };
             WrapPanel nw = new WrapPanel();
-            nw.Children.Add(StyledButton("下一步：③ 插入图表文献 →", "PrimaryBtnStyle", delegate { SelectMainTab(2); }));
-            nw.Children.Add(StyledButton("直达 ④ 精修格式 →", "SecondaryBtnStyle", delegate { SelectMainTab(3); }));
+            nw.Children.Add(StyledButton("下一步：③ 插入图表公式 →", "PrimaryBtnStyle", delegate { SelectMainTab(2); }));
+            nw.Children.Add(StyledButton("直达 ④ 精修段落 →", "SecondaryBtnStyle", delegate { SelectMainTab(3); }));
             nextRow.Child = nw;
             sp.Children.Add(nextRow);
+
+            return sp;
+        }
+
+        private UIElement BuildRefineAndParagraphTab()
+        {
+            StackPanel combined = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
+            UIElement quick = BuildQuickTab();
+            UIElement ruler = BuildRulerTab();
+            combined.Children.Add(quick);
+            combined.Children.Add(ruler);
+            return combined;
+        }
+
+        private UIElement BuildCoverAndHeaderTab()
+        {
+            StackPanel sp = new StackPanel { Margin = new Thickness(0, 3, 2, 8) };
+
+            // Card 1: Cover Info Block (Borderless 2-col table with bottom-only right underlines)
+            StackPanel coverCard = new StackPanel();
+            coverCard.Children.Add(SectionTitle("封面信息栏（对齐下划线 · 填字不跑偏）"));
+            _cbCoverPreset = new ComboBox { Margin = new Thickness(0, 2, 0, 5) };
+            foreach (string cp in new string[] { "毕业论文封面", "实验报告封面", "课程作业封面", "项目申报封面" }) _cbCoverPreset.Items.Add(cp);
+            _cbCoverPreset.SelectionChanged += delegate { ApplyCoverPresetToUi(_cbCoverPreset.SelectedIndex); };
+            coverCard.Children.Add(_cbCoverPreset);
+
+            coverCard.Children.Add(new TextBlock { Text = "每行一项（格式「标签」或「标签:内容」，冒号可选）：", FontSize = 10, Foreground = MutedBrush, Margin = new Thickness(0, 0, 0, 2) });
+            _tbCoverFields = new TextBox
+            {
+                Height = 84,
+                AcceptsReturn = true,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Margin = new Thickness(0, 0, 0, 5)
+            };
+            coverCard.Children.Add(_tbCoverFields);
+            _cbCoverPreset.SelectedIndex = 0;
+
+            Grid cg = new Grid { Margin = new Thickness(0, 0, 0, 5) };
+            cg.ColumnDefinitions.Add(new ColumnDefinition());
+            cg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(66) });
+            cg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) });
+            cg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
+
+            StackPanel cAlW = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            cAlW.Children.Add(new TextBlock { Text = "标签对齐", FontSize = 10, Foreground = MutedBrush });
+            _cbCoverLabelAlign = new ComboBox { Margin = new Thickness(0, 1, 0, 0) };
+            _cbCoverLabelAlign.Items.Add("分散对齐");
+            _cbCoverLabelAlign.Items.Add("右对齐");
+            _cbCoverLabelAlign.Items.Add("左对齐");
+            _cbCoverLabelAlign.SelectedIndex = 0;
+            cAlW.Children.Add(_cbCoverLabelAlign);
+            Grid.SetColumn(cAlW, 0); cg.Children.Add(cAlW);
+
+            StackPanel cWdW = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            cWdW.Children.Add(new TextBlock { Text = "线宽(cm)", FontSize = 10, Foreground = MutedBrush });
+            _tbCoverWidthCm = new TextBox { Text = "6.5", Margin = new Thickness(0, 1, 0, 0) };
+            cWdW.Children.Add(_tbCoverWidthCm);
+            Grid.SetColumn(cWdW, 1); cg.Children.Add(cWdW);
+
+            StackPanel cRhW = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            cRhW.Children.Add(new TextBlock { Text = "行高(cm)", FontSize = 10, Foreground = MutedBrush });
+            _tbCoverRowHeightCm = new TextBox { Text = "1.0", Margin = new Thickness(0, 1, 0, 0) };
+            cRhW.Children.Add(_tbCoverRowHeightCm);
+            Grid.SetColumn(cRhW, 2); cg.Children.Add(cRhW);
+
+            StackPanel cSzW = new StackPanel();
+            cSzW.Children.Add(new TextBlock { Text = "字号", FontSize = 10, Foreground = MutedBrush });
+            _cbCoverSize = MakeSizeCombo(8); // 四号 (14pt)
+            cSzW.Children.Add(_cbCoverSize);
+            Grid.SetColumn(cSzW, 3); cg.Children.Add(cSzW);
+            coverCard.Children.Add(cg);
+
+            WrapPanel cOpts = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            _chkCoverValCenter = new CheckBox { Content = "填写内容居中", IsChecked = true, FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 0, 12, 0) };
+            _chkCoverColon = new CheckBox { Content = "标签带冒号", IsChecked = true, FontSize = 10.5, Foreground = MutedBrush };
+            cOpts.Children.Add(_chkCoverValCenter);
+            cOpts.Children.Add(_chkCoverColon);
+            coverCard.Children.Add(cOpts);
+
+            WrapPanel cBtns = new WrapPanel();
+            cBtns.Children.Add(StyledButton("在光标处插入封面信息栏", "PrimaryBtnStyle", delegate
+            {
+                RunAction("插入封面信息栏", delegate
+                {
+                    CoverBlockSpec spec = ReadCoverSpecFromUi();
+                    _word.InsertCoverInfoBlock(spec, _trackToggle.IsChecked == true);
+                    SetStatus("已插入 " + spec.Fields.Count + " 行对齐下划线封面信息栏（填多少字都不跑偏）");
+                });
+            }));
+            cBtns.Children.Add(StyledButton("应用到当前封面栏", "SecondaryBtnStyle", delegate
+            {
+                RunAction("更新封面信息栏", delegate
+                {
+                    CoverBlockSpec spec = ReadCoverSpecFromUi();
+                    _word.UpdateCurrentCoverInfoBlock(spec, _trackToggle.IsChecked == true);
+                    SetStatus("已更新当前封面栏的对齐方式与尺寸");
+                });
+            }));
+            cBtns.Children.Add(StyledButton("弹出标尺调整", "SecondaryBtnStyle", delegate { OpenRulerWindow(0); }));
+            coverCard.Children.Add(cBtns);
+            sp.Children.Add(WrapCard(coverCard));
+
+            // Card 2: Inline Underline Blanks
+            StackPanel inCard = new StackPanel();
+            inCard.Children.Add(SectionTitle("行内下划线填空（单行多空 / 日期）"));
+            StackPanel inRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 6) };
+            inRow.Children.Add(new TextBlock { Text = "宽度(字):", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
+            _tbInlineUnderChars = new TextBox { Width = 38, Text = "8", Margin = new Thickness(4, 0, 6, 0) };
+            inRow.Children.Add(_tbInlineUnderChars);
+            inRow.Children.Add(StyledButton("插空白下划线", "PrimaryBtnStyle", delegate
+            {
+                RunAction("插入空白下划线", delegate
+                {
+                    int w = (int)Math.Round(ParseD(_tbInlineUnderChars.Text, 8));
+                    _word.InsertInlineUnderlineBlank(w, "custom", _trackToggle.IsChecked == true);
+                    SetStatus("已插入 " + w + " 字宽下划线填空");
+                });
+            }));
+            Button btnInsBlankU = (Button)inRow.Children[inRow.Children.Count - 1];
+            btnInsBlankU.Margin = new Thickness(0, 0, 4, 0);
+            btnInsBlankU.VerticalAlignment = VerticalAlignment.Center;
+            Button btnWrapU = StyledButton("选中文字加下划线", "SecondaryBtnStyle", delegate
+            {
+                RunAction("文字加等宽下划线", delegate
+                {
+                    int w = (int)Math.Round(ParseD(_tbInlineUnderChars.Text, 8));
+                    _word.WrapSelectionWithUnderline(w, _trackToggle.IsChecked == true);
+                    SetStatus("已将选中文字居中并加上 " + w + " 字宽下划线");
+                });
+            });
+            btnWrapU.Margin = new Thickness(0);
+            btnWrapU.VerticalAlignment = VerticalAlignment.Center;
+            inRow.Children.Add(btnWrapU);
+            inCard.Children.Add(inRow);
+
+            WrapPanel inPresets = new WrapPanel();
+            inPresets.Children.Add(ChipButton("____年__月__日", delegate { RunAction("插入日期填空", delegate { _word.InsertInlineUnderlineBlank(8, "date", _trackToggle.IsChecked == true); SetStatus("已插入带下划线日期填空"); }); }));
+            inPresets.Children.Add(ChipButton("姓名：___ 学号：___", delegate { RunAction("插入姓名学号", delegate { _word.InsertInlineUnderlineBlank(8, "name_id", _trackToggle.IsChecked == true); SetStatus("已插入姓名/学号填空"); }); }));
+            inPresets.Children.Add(ChipButton("签字：______", delegate { RunAction("插入签字栏", delegate { _word.InsertInlineUnderlineBlank(8, "sign", _trackToggle.IsChecked == true); SetStatus("已插入签字下划线栏"); }); }));
+            inPresets.Children.Add(StyledButton("弹出制表标尺", "SecondaryBtnStyle", delegate { OpenRulerWindow(1); }));
+            inCard.Children.Add(inPresets);
+            sp.Children.Add(WrapCard(inCard));
+
+            // Card 3: Header & Footer Editor
+            StackPanel hfCard = new StackPanel();
+            DockPanel hfHead = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+            StackPanel hfQuick = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            Button btnReadHf = StyledButton("读取当前", "SecondaryBtnStyle", delegate { LoadHeaderFooterSilent(); SetStatus("已读取当前节页眉设置"); });
+            btnReadHf.Padding = new Thickness(6, 1, 6, 1); btnReadHf.FontSize = 10; btnReadHf.Margin = new Thickness(0, 0, 4, 0); btnReadHf.VerticalAlignment = VerticalAlignment.Center;
+            Button btnFillTitle = StyledButton("填入标题", "SecondaryBtnStyle", delegate
+            {
+                string t = _word.GetDocumentTitleText();
+                if (t.Length > 0) { _tbHeaderText.Text = t; SetStatus("已填入文档标题到页眉"); }
+                else SetStatus("未检测到文档标题");
+            });
+            btnFillTitle.Padding = new Thickness(6, 1, 6, 1); btnFillTitle.FontSize = 10; btnFillTitle.Margin = new Thickness(0); btnFillTitle.VerticalAlignment = VerticalAlignment.Center;
+            hfQuick.Children.Add(btnReadHf);
+            hfQuick.Children.Add(btnFillTitle);
+            DockPanel.SetDock(hfQuick, Dock.Right);
+            hfHead.Children.Add(hfQuick);
+            hfHead.Children.Add(SectionTitle("页眉与页脚编辑器"));
+            hfCard.Children.Add(hfHead);
+
+            hfCard.Children.Add(new TextBlock { Text = "页眉文字", FontSize = 10, Foreground = MutedBrush });
+            _tbHeaderText = new TextBox { Margin = new Thickness(0, 1, 0, 5) };
+            hfCard.Children.Add(_tbHeaderText);
+
+            // Header Logo Import row
+            hfCard.Children.Add(new TextBlock { Text = "页眉 Logo 图片（可选，自动等比缩放）", FontSize = 10, Foreground = MutedBrush });
+            DockPanel logoRow = new DockPanel { Margin = new Thickness(0, 2, 0, 5) };
+            StackPanel logoRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            Button btnClearLogo = StyledButton("清除", "SecondaryBtnStyle", delegate
+            {
+                _headerLogoPath = "";
+                if (_lblHeaderLogoName != null) _lblHeaderLogoName.Text = "未选择 Logo";
+                SetStatus("已清除页眉 Logo 选择");
+            });
+            btnClearLogo.Padding = new Thickness(6, 1, 6, 1); btnClearLogo.FontSize = 10; btnClearLogo.Margin = new Thickness(4, 0, 0, 0); btnClearLogo.VerticalAlignment = VerticalAlignment.Center;
+            logoRight.Children.Add(btnClearLogo);
+            DockPanel.SetDock(logoRight, Dock.Right);
+            logoRow.Children.Add(logoRight);
+
+            Button btnPickLogo = StyledButton("选择 Logo", "SecondaryBtnStyle", delegate
+            {
+                OpenFileDialog dlg = new OpenFileDialog { Filter = "图片 (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp" };
+                if (dlg.ShowDialog() == true)
+                {
+                    _headerLogoPath = dlg.FileName;
+                    if (_lblHeaderLogoName != null) _lblHeaderLogoName.Text = Path.GetFileName(dlg.FileName);
+                    SetStatus("已选择页眉 Logo：" + Path.GetFileName(dlg.FileName));
+                }
+            });
+            btnPickLogo.Padding = new Thickness(8, 2, 8, 2); btnPickLogo.FontSize = 10.5; btnPickLogo.Margin = new Thickness(0, 0, 6, 0); btnPickLogo.VerticalAlignment = VerticalAlignment.Center;
+            DockPanel.SetDock(btnPickLogo, Dock.Left);
+            logoRow.Children.Add(btnPickLogo);
+
+            _lblHeaderLogoName = new TextBlock
+            {
+                Text = "未选择 Logo",
+                FontSize = 10.5,
+                Foreground = MutedBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            logoRow.Children.Add(_lblHeaderLogoName);
+            hfCard.Children.Add(logoRow);
+
+            Grid lg = new Grid { Margin = new Thickness(0, 0, 0, 5) };
+            lg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
+            lg.ColumnDefinitions.Add(new ColumnDefinition());
+            StackPanel lHW = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            lHW.Children.Add(new TextBlock { Text = "Logo 高度(cm)", FontSize = 10, Foreground = MutedBrush });
+            _tbHeaderLogoHeightCm = new TextBox { Text = "1.0", Margin = new Thickness(0, 1, 0, 0) };
+            lHW.Children.Add(_tbHeaderLogoHeightCm);
+            Grid.SetColumn(lHW, 0); lg.Children.Add(lHW);
+
+            StackPanel lPW = new StackPanel();
+            lPW.Children.Add(new TextBlock { Text = "Logo 位置", FontSize = 10, Foreground = MutedBrush });
+            _cbHeaderLogoPos = new ComboBox { Margin = new Thickness(0, 1, 0, 0) };
+            _cbHeaderLogoPos.Items.Add("左侧 Logo（文字居中/居右/紧随）");
+            _cbHeaderLogoPos.Items.Add("右侧 Logo（文字居左/居中）");
+            _cbHeaderLogoPos.Items.Add("仅居中 Logo（与文字同行居中）");
+            _cbHeaderLogoPos.SelectedIndex = 0;
+            lPW.Children.Add(_cbHeaderLogoPos);
+            Grid.SetColumn(lPW, 1); lg.Children.Add(lPW);
+            hfCard.Children.Add(lg);
+
+            Grid hg = new Grid { Margin = new Thickness(0, 0, 0, 5) };
+            hg.ColumnDefinitions.Add(new ColumnDefinition());
+            hg.ColumnDefinitions.Add(new ColumnDefinition());
+            hg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
+            StackPanel hAlW = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            hAlW.Children.Add(new TextBlock { Text = "页眉对齐", FontSize = 10, Foreground = MutedBrush });
+            _cbHeaderAlign = new ComboBox { Margin = new Thickness(0, 1, 0, 0) };
+            _cbHeaderAlign.Items.Add("左对齐"); _cbHeaderAlign.Items.Add("居中"); _cbHeaderAlign.Items.Add("右对齐");
+            _cbHeaderAlign.SelectedIndex = 1;
+            hAlW.Children.Add(_cbHeaderAlign);
+            Grid.SetColumn(hAlW, 0); hg.Children.Add(hAlW);
+
+            StackPanel hBdW = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            hBdW.Children.Add(new TextBlock { Text = "页眉底线", FontSize = 10, Foreground = MutedBrush });
+            _cbHeaderBorder = new ComboBox { Margin = new Thickness(0, 1, 0, 0) };
+            _cbHeaderBorder.Items.Add("单细线"); _cbHeaderBorder.Items.Add("双横线"); _cbHeaderBorder.Items.Add("上粗下细"); _cbHeaderBorder.Items.Add("无横线");
+            _cbHeaderBorder.SelectedIndex = 0;
+            hBdW.Children.Add(_cbHeaderBorder);
+            Grid.SetColumn(hBdW, 1); hg.Children.Add(hBdW);
+
+            StackPanel hSzW = new StackPanel();
+            hSzW.Children.Add(new TextBlock { Text = "字号", FontSize = 10, Foreground = MutedBrush });
+            _cbHeaderSize = new ComboBox { Margin = new Thickness(0, 1, 0, 0) };
+            _cbHeaderSize.Items.Add("小五 (9)"); _cbHeaderSize.Items.Add("五号 (10.5)");
+            _cbHeaderSize.SelectedIndex = 0;
+            hSzW.Children.Add(_cbHeaderSize);
+            Grid.SetColumn(hSzW, 2); hg.Children.Add(hSzW);
+            hfCard.Children.Add(hg);
+
+            Grid fg = new Grid { Margin = new Thickness(0, 0, 0, 5) };
+            fg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.4, GridUnitType.Star) });
+            fg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            StackPanel fPnW = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            fPnW.Children.Add(new TextBlock { Text = "页脚页码样式", FontSize = 10, Foreground = MutedBrush });
+            _cbPageNumStyle = new ComboBox { Margin = new Thickness(0, 1, 0, 0) };
+            foreach (string pn in new string[] { "- 1 -", "1", "第 1 页", "第 1 页 / 共 N 页", "1 / N", "无页码" }) _cbPageNumStyle.Items.Add(pn);
+            _cbPageNumStyle.SelectedIndex = 0;
+            fPnW.Children.Add(_cbPageNumStyle);
+            Grid.SetColumn(fPnW, 0); fg.Children.Add(fPnW);
+
+            StackPanel fAlW = new StackPanel();
+            fAlW.Children.Add(new TextBlock { Text = "页脚对齐", FontSize = 10, Foreground = MutedBrush });
+            _cbFooterAlign = new ComboBox { Margin = new Thickness(0, 1, 0, 0) };
+            _cbFooterAlign.Items.Add("左对齐"); _cbFooterAlign.Items.Add("居中"); _cbFooterAlign.Items.Add("右对齐");
+            _cbFooterAlign.SelectedIndex = 1;
+            fAlW.Children.Add(_cbFooterAlign);
+            Grid.SetColumn(fAlW, 1); fg.Children.Add(fAlW);
+            hfCard.Children.Add(fg);
+
+            hfCard.Children.Add(new TextBlock { Text = "页脚附加文字（可选）", FontSize = 10, Foreground = MutedBrush });
+            _tbFooterText = new TextBox { Margin = new Thickness(0, 1, 0, 5) };
+            hfCard.Children.Add(_tbFooterText);
+
+            WrapPanel hfOpts = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            _chkDiffFirstPage = new CheckBox { Content = "首页不同（封面无页眉页码）", IsChecked = true, FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 0, 10, 2) };
+            _chkAllSections = new CheckBox { Content = "应用到全文所有节", IsChecked = true, FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 0, 10, 2) };
+            _chkExcludeCoverNum = new CheckBox { Content = "封面不计入页码（正文从第 1 页起算）", IsChecked = false, FontSize = 10.5, Foreground = AccentBrush, Margin = new Thickness(0, 0, 0, 2) };
+            _chkExcludeCoverNum.Checked += delegate { if (_chkDiffFirstPage != null) _chkDiffFirstPage.IsChecked = true; };
+            hfOpts.Children.Add(_chkDiffFirstPage);
+            hfOpts.Children.Add(_chkAllSections);
+            hfOpts.Children.Add(_chkExcludeCoverNum);
+            hfCard.Children.Add(hfOpts);
+
+            WrapPanel hfBtns = new WrapPanel();
+            hfBtns.Children.Add(StyledButton("应用页眉页脚", "PrimaryBtnStyle", delegate
+            {
+                RunAction("设置页眉页脚", delegate
+                {
+                    HeaderFooterSpec spec = ReadHeaderFooterSpecFromUi();
+                    _word.ApplyHeaderFooter(spec, _trackToggle.IsChecked == true);
+                    SetStatus("已应用页眉与页脚设置" + (spec.DifferentFirstPage ? "（已启用首页不同）" : ""));
+                });
+            }));
+            hfBtns.Children.Add(StyledButton("清页眉", "SecondaryBtnStyle", delegate
+            {
+                RunAction("清除页眉", delegate
+                {
+                    _word.ClearHeaderFooter(true, _chkAllSections.IsChecked == true, _trackToggle.IsChecked == true);
+                    SetStatus("已清除页眉");
+                });
+            }));
+            hfBtns.Children.Add(StyledButton("全清", "SecondaryBtnStyle", delegate
+            {
+                RunAction("清除页眉页脚", delegate
+                {
+                    _word.ClearHeaderFooter(false, _chkAllSections.IsChecked == true, _trackToggle.IsChecked == true);
+                    SetStatus("已清除页眉与页脚");
+                });
+            }));
+            hfCard.Children.Add(hfBtns);
+            sp.Children.Add(WrapCard(hfCard));
+
+            // Margins card (moved from Tab 4 into Tab 5 封面页眉)
+            StackPanel mBody = new StackPanel();
+            mBody.Children.Add(SectionTitle("页面边距（cm）"));
+            Grid mGrid = new Grid { Margin = new Thickness(0, 3, 0, 6) };
+            mGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            mGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            mGrid.RowDefinitions.Add(new RowDefinition());
+            mGrid.RowDefinitions.Add(new RowDefinition());
+            _tbMarginTop = AddMiniField(mGrid, 0, 0, "上边距:", "2.54");
+            _tbMarginBottom = AddMiniField(mGrid, 0, 1, "下边距:", "2.54");
+            _tbMarginLeft = AddMiniField(mGrid, 1, 0, "左边距:", "3.17");
+            _tbMarginRight = AddMiniField(mGrid, 1, 1, "右边距:", "3.17");
+            mBody.Children.Add(mGrid);
+            WrapPanel mBtns = new WrapPanel();
+            mBtns.Children.Add(StyledButton("应用页边距", "PrimaryBtnStyle", delegate
+            {
+                RunAction("应用页边距", delegate
+                {
+                    _word.ApplyPageMarginsCm(
+                        ParseD(_tbMarginTop.Text, 2.54),
+                        ParseD(_tbMarginBottom.Text, 2.54),
+                        ParseD(_tbMarginLeft.Text, 3.17),
+                        ParseD(_tbMarginRight.Text, 3.17), 1.5, 1.75);
+                    if (_rulerWindow != null) _rulerWindow.RefreshPageWidthNow();
+                    SetStatus("已更新页面边距");
+                });
+            }));
+            mBtns.Children.Add(ChipButton("论文边距", delegate { SetMarginsUi(2.54, 2.54, 3.0, 2.5); }));
+            mBtns.Children.Add(ChipButton("公文边距", delegate { SetMarginsUi(3.7, 3.5, 2.8, 2.6); }));
+            mBtns.Children.Add(ChipButton("窄边距", delegate { SetMarginsUi(1.27, 1.27, 1.27, 1.27); }));
+            mBody.Children.Add(mBtns);
+            sp.Children.Add(WrapCard(mBody));
 
             return sp;
         }
@@ -727,6 +1255,8 @@ namespace WordCraft
             StackPanel rBody = new StackPanel();
             DockPanel rHead = new DockPanel();
             Button btnSync = StyledButton("读取当前", "SecondaryBtnStyle", delegate { LoadRulerFromWord(); });
+            btnSync.Margin = new Thickness(0);
+            btnSync.VerticalAlignment = VerticalAlignment.Center;
             DockPanel.SetDock(btnSync, Dock.Right);
             rHead.Children.Add(btnSync);
             rHead.Children.Add(SectionTitle("段落缩进"));
@@ -784,50 +1314,6 @@ namespace WordCraft
 
             _nsLineVal = AddNumericSlider(vBody, "行距数值", 0.8, 3.5, 0.05, 1.5, delegate(double v) { PushSpacingFromSliders(); });
             sp.Children.Add(WrapCard(vBody));
-
-            // Dynamic Image Width
-            _imageRulerPanel = new StackPanel();
-            _imageRulerPanel.Children.Add(SectionTitle("图片宽度（cm）"));
-            _nsImgWidth = AddNumericSlider(_imageRulerPanel, "宽度 (cm)", 2, 18, 0.5, 14, delegate(double v)
-            {
-                if (_updatingUi || _imgWidthDebounce == null) return;
-                _imgWidthDebounce.Stop();
-                _imgWidthDebounce.Start();
-            });
-            _imageRulerPanel.Visibility = Visibility.Collapsed;
-            sp.Children.Add(WrapCard(_imageRulerPanel));
-
-            // Margins card
-            StackPanel mBody = new StackPanel();
-            mBody.Children.Add(SectionTitle("页面边距（cm）"));
-            Grid mGrid = new Grid { Margin = new Thickness(0, 3, 0, 6) };
-            mGrid.ColumnDefinitions.Add(new ColumnDefinition());
-            mGrid.ColumnDefinitions.Add(new ColumnDefinition());
-            mGrid.RowDefinitions.Add(new RowDefinition());
-            mGrid.RowDefinitions.Add(new RowDefinition());
-            _tbMarginTop = AddMiniField(mGrid, 0, 0, "上边距:", "2.54");
-            _tbMarginBottom = AddMiniField(mGrid, 0, 1, "下边距:", "2.54");
-            _tbMarginLeft = AddMiniField(mGrid, 1, 0, "左边距:", "3.17");
-            _tbMarginRight = AddMiniField(mGrid, 1, 1, "右边距:", "3.17");
-            mBody.Children.Add(mGrid);
-            WrapPanel mBtns = new WrapPanel();
-            mBtns.Children.Add(StyledButton("应用页边距", "PrimaryBtnStyle", delegate
-            {
-                RunAction("应用页边距", delegate
-                {
-                    _word.ApplyPageMarginsCm(
-                        ParseD(_tbMarginTop.Text, 2.54),
-                        ParseD(_tbMarginBottom.Text, 2.54),
-                        ParseD(_tbMarginLeft.Text, 3.17),
-                        ParseD(_tbMarginRight.Text, 3.17), 1.5, 1.75);
-                    SetStatus("已更新页面边距");
-                });
-            }));
-            mBtns.Children.Add(ChipButton("论文边距", delegate { SetMarginsUi(2.54, 2.54, 3.0, 2.5); }));
-            mBtns.Children.Add(ChipButton("公文边距", delegate { SetMarginsUi(3.7, 3.5, 2.8, 2.6); }));
-            mBtns.Children.Add(ChipButton("窄边距", delegate { SetMarginsUi(1.27, 1.27, 1.27, 1.27); }));
-            mBody.Children.Add(mBtns);
-            sp.Children.Add(WrapCard(mBody));
 
             return sp;
         }
@@ -960,6 +1446,8 @@ namespace WordCraft
             refAdd.Children.Add(SectionTitle("DOI 在线解析（Crossref 免费接口）"));
             DockPanel doiRow = new DockPanel { Margin = new Thickness(0, 2, 0, 6) };
             Button btnDoi = StyledButton("DOI 查询", "PrimaryBtnStyle", delegate { HandleFetchDoi(); });
+            btnDoi.Margin = new Thickness(0);
+            btnDoi.VerticalAlignment = VerticalAlignment.Center;
             DockPanel.SetDock(btnDoi, Dock.Right);
             doiRow.Children.Add(btnDoi);
             _tbDoi = new TextBox { Margin = new Thickness(0, 0, 4, 0), ToolTip = "例如: 10.1038/s41586-021-03819-2" };
@@ -975,7 +1463,7 @@ namespace WordCraft
             _cbRefStyle.SelectionChanged += delegate { RefreshRefListUi(); };
             DockPanel.SetDock(_cbRefStyle, Dock.Right);
             pRow.Children.Add(_cbRefStyle);
-            pRow.Children.Add(StyledButton("解析加入文献池", "SecondaryBtnStyle", delegate
+            Button btnParseRef = StyledButton("解析加入文献池", "SecondaryBtnStyle", delegate
             {
                 string raw = _tbRefRaw.Text.Trim();
                 if (raw.Length == 0) { SetStatus("请先粘贴 BibTeX 或参考文献文本"); return; }
@@ -985,7 +1473,10 @@ namespace WordCraft
                 _tbRefRaw.Text = "";
                 RefreshRefListUi();
                 SetStatus("已加入并保存 " + parsed.Count + " 条参考文献");
-            }));
+            });
+            btnParseRef.Margin = new Thickness(0, 0, 4, 0);
+            btnParseRef.VerticalAlignment = VerticalAlignment.Center;
+            pRow.Children.Add(btnParseRef);
             refAdd.Children.Add(pRow);
             refTab.Children.Add(WrapCard(refAdd));
 
@@ -1019,6 +1510,70 @@ namespace WordCraft
 
             // Sub 1: Images
             StackPanel imgTab = new StackPanel { Margin = new Thickness(0, 0, 2, 8) };
+
+            // Image Width Exact Adjust card — ALWAYS visible at TOP of 图片池 (just like 表格行高精确调节 in 表格 / 三线表)
+            _imageRulerPanel = new StackPanel();
+            _imageRulerPanel.Children.Add(SectionTitle("图片宽度精确调节（cm）"));
+            _lblImgSelectionHint = new TextBlock
+            {
+                Text = "在文档中点击选中任意图片后，拖动滑块可实时等比缩放：",
+                FontSize = 10.5,
+                Foreground = MutedBrush,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 4)
+            };
+            _imageRulerPanel.Children.Add(_lblImgSelectionHint);
+            _nsImgWidth = AddNumericSlider(_imageRulerPanel, "宽度 (cm)", 2, 18, 0.5, 14, delegate(double v)
+            {
+                if (_updatingUi || _imgWidthDebounce == null) return;
+                _imgWidthDebounce.Stop();
+                _imgWidthDebounce.Start();
+            });
+            WrapPanel imgWActions = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+            imgWActions.Children.Add(StyledButton("应用到选中图片", "PrimaryBtnStyle", delegate
+            {
+                RunAction("调整图片宽度", delegate
+                {
+                    double w = _nsImgWidth.Slider.Value;
+                    _word.ApplySelectedImageWidthCm(w, true);
+                    SetStatus(string.Format("已将选中图片等比调整为 {0:0.##} cm 并居中", w));
+                    PollWordSelection(true);
+                });
+            }));
+            foreach (double presetW in new double[] { 7.0, 12.0, 14.0, 15.0 })
+            {
+                double pw = presetW;
+                imgWActions.Children.Add(ChipButton(pw.ToString("0") + "cm", delegate
+                {
+                    _updatingUi = true;
+                    _nsImgWidth.SetSilent(pw);
+                    _updatingUi = false;
+                    try
+                    {
+                        _word.ApplySelectedImageWidthCm(pw, true);
+                        SetStatus(string.Format("已将选中图片调整为 {0:0} cm 并居中", pw));
+                        PollWordSelection(true);
+                    }
+                    catch
+                    {
+                        SetStatus(string.Format("已设为 {0:0} cm，请在文档中选中图片后点击「应用到选中图片」", pw));
+                    }
+                }));
+            }
+            imgWActions.Children.Add(StyledButton("统一全文图片", "SecondaryBtnStyle", delegate
+            {
+                RunAction("统一全文图片宽度", delegate
+                {
+                    double w = _nsImgWidth.Slider.Value;
+                    int n = _word.FormatAllImagesInDoc(w, _trackToggle.IsChecked == true);
+                    SetStatus(string.Format("已将全文 {0} 张图片统一等比设为 {1:0.##} cm", n, w));
+                });
+            }));
+            _imageRulerPanel.Children.Add(imgWActions);
+            _imageRulerCard = WrapCard(_imageRulerPanel);
+            _imageRulerCard.Visibility = Visibility.Visible;
+            imgTab.Children.Add(_imageRulerCard);
+
             StackPanel imgAdd = new StackPanel();
             imgAdd.Children.Add(SectionTitle("待插图片池（鼠标点正文后快捷插入）"));
             imgAdd.Children.Add(StyledButton("+ 添加本地图片（可多选）", "PrimaryBtnStyle", delegate
@@ -1038,7 +1593,7 @@ namespace WordCraft
             figAlignRow.Children.Add(new TextBlock { Text = "图名对齐:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
             _cbFigCaptionAlign = MakeAlignCombo();
             figAlignRow.Children.Add(_cbFigCaptionAlign);
-            figAlignRow.Children.Add(StyledButton("应用全文图名", "SecondaryBtnStyle", delegate
+            Button btnApplyFigAlign = StyledButton("应用全文图名", "SecondaryBtnStyle", delegate
             {
                 RunAction("统一图名对齐", delegate
                 {
@@ -1046,7 +1601,10 @@ namespace WordCraft
                     int n = _word.AlignAllCaptions("figure", align, _trackToggle.IsChecked == true);
                     SetStatus("已将全文 " + n + " 条图名设为" + (align == 0 ? "居左" : "居中"));
                 });
-            }));
+            });
+            btnApplyFigAlign.Margin = new Thickness(0);
+            btnApplyFigAlign.VerticalAlignment = VerticalAlignment.Center;
+            figAlignRow.Children.Add(btnApplyFigAlign);
             imgAdd.Children.Add(figAlignRow);
             _imgPoolPanel = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
             imgAdd.Children.Add(_imgPoolPanel);
@@ -1054,7 +1612,7 @@ namespace WordCraft
 
             StackPanel figScan = new StackPanel();
             DockPanel fsh = new DockPanel();
-            StackPanel figBtns = new StackPanel { Orientation = Orientation.Horizontal };
+            StackPanel figBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             Button btnRenFig = StyledButton("重排图编号", "SecondaryBtnStyle", delegate
             {
                 RunAction("重排图编号", delegate
@@ -1065,8 +1623,12 @@ namespace WordCraft
                 });
             });
             btnRenFig.Margin = new Thickness(0, 0, 4, 0);
+            btnRenFig.VerticalAlignment = VerticalAlignment.Center;
             figBtns.Children.Add(btnRenFig);
-            figBtns.Children.Add(StyledButton("扫描已有图", "SecondaryBtnStyle", delegate { RefreshDocumentObjectScans(); }));
+            Button btnScanFig = StyledButton("扫描已有图", "SecondaryBtnStyle", delegate { RefreshDocumentObjectScans(); });
+            btnScanFig.Margin = new Thickness(0);
+            btnScanFig.VerticalAlignment = VerticalAlignment.Center;
+            figBtns.Children.Add(btnScanFig);
             DockPanel.SetDock(figBtns, Dock.Right);
             fsh.Children.Add(figBtns);
             fsh.Children.Add(SectionTitle("文档已有图（插引用 / 定位）"));
@@ -1106,7 +1668,7 @@ namespace WordCraft
             // Card 2 (TOP): Scan existing tables + Renumber
             StackPanel tblScan = new StackPanel();
             DockPanel tsh = new DockPanel();
-            StackPanel tblHeaderBtns = new StackPanel { Orientation = Orientation.Horizontal };
+            StackPanel tblHeaderBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             Button btnRenTbl = StyledButton("重排表编号", "SecondaryBtnStyle", delegate
             {
                 RunAction("重排表编号", delegate
@@ -1117,8 +1679,12 @@ namespace WordCraft
                 });
             });
             btnRenTbl.Margin = new Thickness(0, 0, 4, 0);
+            btnRenTbl.VerticalAlignment = VerticalAlignment.Center;
             tblHeaderBtns.Children.Add(btnRenTbl);
-            tblHeaderBtns.Children.Add(StyledButton("扫描已有表", "SecondaryBtnStyle", delegate { RefreshDocumentObjectScans(); }));
+            Button btnScanTbl = StyledButton("扫描已有表", "SecondaryBtnStyle", delegate { RefreshDocumentObjectScans(); });
+            btnScanTbl.Margin = new Thickness(0);
+            btnScanTbl.VerticalAlignment = VerticalAlignment.Center;
+            tblHeaderBtns.Children.Add(btnScanTbl);
             DockPanel.SetDock(tblHeaderBtns, Dock.Right);
             tsh.Children.Add(tblHeaderBtns);
             tsh.Children.Add(SectionTitle("文档已有表（插引用 / 定位）"));
@@ -1181,7 +1747,7 @@ namespace WordCraft
             splitRow.Children.Add(new TextBlock { Text = "拆列:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
             _tbSplitCols = new TextBox { Width = 32, Text = "2", Margin = new Thickness(3, 0, 6, 0) };
             splitRow.Children.Add(_tbSplitCols);
-            splitRow.Children.Add(StyledButton("拆分当前格", "SecondaryBtnStyle", delegate
+            Button btnSplitCell = StyledButton("拆分当前格", "SecondaryBtnStyle", delegate
             {
                 RunAction("拆分单元格", delegate
                 {
@@ -1190,7 +1756,10 @@ namespace WordCraft
                     _word.EditTableStructure("split", sr, sc, _trackToggle.IsChecked == true);
                     SetStatus(string.Format("已将当前单元格拆分为 {0} 行 × {1} 列", sr, sc));
                 });
-            }));
+            });
+            btnSplitCell.Margin = new Thickness(0);
+            btnSplitCell.VerticalAlignment = VerticalAlignment.Center;
+            splitRow.Children.Add(btnSplitCell);
             tblEditor.Children.Add(splitRow);
 
             // Row 4: Border presets
@@ -1219,14 +1788,17 @@ namespace WordCraft
             _cbTblAlignScope.Items.Add("选中单元格");
             _cbTblAlignScope.SelectedIndex = 0;
             alignScopeRow.Children.Add(_cbTblAlignScope);
-            alignScopeRow.Children.Add(StyledButton("全表居中", "SecondaryBtnStyle", delegate
+            Button btnCenterAllTbl = StyledButton("全表居中", "SecondaryBtnStyle", delegate
             {
                 RunAction("全表居中", delegate
                 {
                     _word.ApplyTableCellAlignment(1, 1, true, _trackToggle.IsChecked == true);
                     SetStatus("已将整张表格设为水平+垂直居中");
                 });
-            }));
+            });
+            btnCenterAllTbl.Margin = new Thickness(0);
+            btnCenterAllTbl.VerticalAlignment = VerticalAlignment.Center;
+            alignScopeRow.Children.Add(btnCenterAllTbl);
             tblEditor.Children.Add(alignScopeRow);
 
             WrapPanel alignOps = new WrapPanel { Margin = new Thickness(0, 0, 0, 5) };
@@ -1256,7 +1828,7 @@ namespace WordCraft
             tblCapAlignRow.Children.Add(new TextBlock { Text = "表题对齐:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
             _cbTblCaptionAlign = MakeAlignCombo();
             tblCapAlignRow.Children.Add(_cbTblCaptionAlign);
-            tblCapAlignRow.Children.Add(StyledButton("应用全文表题", "SecondaryBtnStyle", delegate
+            Button btnApplyTblCap = StyledButton("应用全文表题", "SecondaryBtnStyle", delegate
             {
                 RunAction("统一表题对齐", delegate
                 {
@@ -1264,14 +1836,17 @@ namespace WordCraft
                     int n = _word.AlignAllCaptions("table", align, _trackToggle.IsChecked == true);
                     SetStatus("已将全文 " + n + " 条表题设为" + (align == 0 ? "居左" : "居中"));
                 });
-            }));
+            });
+            btnApplyTblCap.Margin = new Thickness(0);
+            btnApplyTblCap.VerticalAlignment = VerticalAlignment.Center;
+            tblCapAlignRow.Children.Add(btnApplyTblCap);
             tblEditor.Children.Add(tblCapAlignRow);
 
             StackPanel tblHdrAlignRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
             tblHdrAlignRow.Children.Add(new TextBlock { Text = "表头行对齐:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
             _cbTblHeaderAlign = MakeAlignCombo();
             tblHdrAlignRow.Children.Add(_cbTblHeaderAlign);
-            tblHdrAlignRow.Children.Add(StyledButton("应用当前表头", "SecondaryBtnStyle", delegate
+            Button btnApplyTblHdr = StyledButton("应用当前表头", "SecondaryBtnStyle", delegate
             {
                 RunAction("设置表头对齐", delegate
                 {
@@ -1279,7 +1854,10 @@ namespace WordCraft
                     _word.SetCurrentTableHeaderAlignment(align, _trackToggle.IsChecked == true);
                     SetStatus("已将当前表头行设为" + (align == 0 ? "居左" : "居中"));
                 });
-            }));
+            });
+            btnApplyTblHdr.Margin = new Thickness(0);
+            btnApplyTblHdr.VerticalAlignment = VerticalAlignment.Center;
+            tblHdrAlignRow.Children.Add(btnApplyTblHdr);
             tblEditor.Children.Add(tblHdrAlignRow);
             tblTab.Children.Add(WrapCard(tblEditor));
 
@@ -1502,7 +2080,7 @@ namespace WordCraft
 
             StackPanel eqScan = new StackPanel();
             DockPanel esh = new DockPanel();
-            StackPanel eqHeaderBtns = new StackPanel { Orientation = Orientation.Horizontal };
+            StackPanel eqHeaderBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             Button btnRenEq = StyledButton("重排公式编号", "SecondaryBtnStyle", delegate
             {
                 RunAction("重排公式编号", delegate
@@ -1513,8 +2091,12 @@ namespace WordCraft
                 });
             });
             btnRenEq.Margin = new Thickness(0, 0, 4, 0);
+            btnRenEq.VerticalAlignment = VerticalAlignment.Center;
             eqHeaderBtns.Children.Add(btnRenEq);
-            eqHeaderBtns.Children.Add(StyledButton("扫描已有公式", "SecondaryBtnStyle", delegate { RefreshEquationScans(true); }));
+            Button btnScanEq = StyledButton("扫描已有公式", "SecondaryBtnStyle", delegate { RefreshEquationScans(true); });
+            btnScanEq.Margin = new Thickness(0);
+            btnScanEq.VerticalAlignment = VerticalAlignment.Center;
+            eqHeaderBtns.Children.Add(btnScanEq);
             DockPanel.SetDock(eqHeaderBtns, Dock.Right);
             esh.Children.Add(eqHeaderBtns);
             esh.Children.Add(SectionTitle("文档已有公式（插交叉引用 / 定位）"));
@@ -1691,7 +2273,30 @@ namespace WordCraft
                         {
                             _navRowBorders[bi].Value.Background = _navRowBorders[bi].Key == cur.RangeStart ? selBrush : Brushes.Transparent;
                         }
-                        try { _word.JumpToRangeStart(cur.RangeStart); }
+                        try
+                        {
+                            _word.JumpToRangeStart(cur.RangeStart);
+                            StyleRuleSpec rs = _word.ReadParagraphStyleAtRangeStart(cur.RangeStart);
+                            if (rs != null)
+                            {
+                                _navEaFont.Text = rs.FontEastAsia;
+                                _navAsciiFont.Text = rs.FontAscii;
+                                int bestSz = 6;
+                                double bestDiff = 999;
+                                for (int si = 0; si < ChineseTypography.ChineseSizes.Length; si++)
+                                {
+                                    double d = Math.Abs(ChineseTypography.ChineseSizes[si].Value - rs.FontSizePt);
+                                    if (d < bestDiff) { bestDiff = d; bestSz = si; }
+                                }
+                                _navFontSize.SelectedIndex = bestSz;
+                                _navAlign.SelectedIndex = Math.Max(0, Math.Min(3, rs.Alignment));
+                                _navBold.IsChecked = rs.Bold;
+                                _navFirstIndent.Text = rs.FirstLineChars.ToString("0.#");
+                                if (rs.LineSpacingRule == "multiple") _navLineSpacing.Text = rs.LineSpacingValue.ToString("0.##");
+                                if (_navSpaceBefore != null) _navSpaceBefore.Text = rs.SpaceBeforePt.ToString("0.#");
+                                if (_navSpaceAfter != null) _navSpaceAfter.Text = rs.SpaceAfterPt.ToString("0.#");
+                            }
+                        }
                         catch (Exception ex) { SetStatus("跳转失败: " + ex.Message); }
                     };
                     row.Children.Add(txt);
@@ -1717,9 +2322,203 @@ namespace WordCraft
                 spec.FirstLineChars = ParseD(_navFirstIndent.Text, 0);
                 spec.LineSpacingRule = "multiple";
                 spec.LineSpacingValue = Math.Max(0.8, ParseD(_navLineSpacing.Text, 1.5));
+                if (_navSpaceBefore != null) spec.SpaceBeforePt = Math.Max(0, ParseD(_navSpaceBefore.Text, 0));
+                if (_navSpaceAfter != null) spec.SpaceAfterPt = Math.Max(0, ParseD(_navSpaceAfter.Text, 0));
                 int n = _word.ApplyStyleToRangeStart(_navSelectedRangeStart, spec, applyToSameKind, _trackToggle.IsChecked == true);
                 SetStatus("已更新 " + n + " 个段落的格式");
             });
+        }
+
+        private void LoadTocPresetToUi(TocTemplateSpec t)
+        {
+            if (t == null || _tbTocTitle == null) return;
+            _tbTocTitle.Text = t.TitleText;
+            _cbTocMaxLevel.SelectedIndex = Math.Max(0, Math.Min(2, t.MaxLevel - 1));
+            _cbTocLeader.SelectedIndex = t.LeaderStyle == 2 ? 1 : t.LeaderStyle == 0 ? 2 : 0;
+            _cbTocL1Font.Text = t.Level1FontEa;
+            _cbTocL2Font.Text = t.Level2FontEa;
+            int bestSz = 9;
+            double bestDiff = 999;
+            for (int i = 0; i < ChineseTypography.ChineseSizes.Length; i++)
+            {
+                double d = Math.Abs(ChineseTypography.ChineseSizes[i].Value - t.Level1SizePt);
+                if (d < bestDiff) { bestDiff = d; bestSz = i; }
+            }
+            _cbTocSize.SelectedIndex = bestSz;
+            _tbTocLineSpacing.Text = t.LineSpacingMultiple.ToString("0.##");
+            _chkTocL1Bold.IsChecked = t.Level1Bold;
+            _chkTocRightAlign.IsChecked = t.RightAlignPageNumbers;
+            _chkTocPageBreak.IsChecked = t.InsertPageBreakAfter;
+        }
+
+        private TocTemplateSpec ReadTocSpecFromUi()
+        {
+            TocTemplateSpec baseSpec = (_tocTemplates != null && _cbTocPreset.SelectedIndex >= 0 && _cbTocPreset.SelectedIndex < _tocTemplates.Count)
+                ? _tocTemplates[_cbTocPreset.SelectedIndex]
+                : TemplateParser.GetBuiltInTocTemplates()[0];
+            TocTemplateSpec s = new TocTemplateSpec();
+            s.Name = baseSpec.Name;
+            s.TitleText = _tbTocTitle.Text.Trim();
+            s.TitleFontEa = baseSpec.TitleFontEa;
+            s.TitleFontAscii = baseSpec.TitleFontAscii;
+            s.TitleSizePt = baseSpec.TitleSizePt;
+            s.TitleBold = baseSpec.TitleBold;
+            s.TitleAlign = baseSpec.TitleAlign;
+            s.MaxLevel = _cbTocMaxLevel.SelectedIndex + 1;
+            s.LeaderStyle = _cbTocLeader.SelectedIndex == 1 ? 2 : _cbTocLeader.SelectedIndex == 2 ? 0 : 1;
+            s.Level1FontEa = _cbTocL1Font.Text;
+            s.Level2FontEa = _cbTocL2Font.Text;
+            s.Level3FontEa = _cbTocL2Font.Text;
+            double sz = ChineseTypography.ChineseSizes[Math.Max(0, _cbTocSize.SelectedIndex)].Value;
+            s.Level1SizePt = sz;
+            s.Level2SizePt = sz;
+            s.Level3SizePt = sz;
+            s.LineSpacingMultiple = Math.Max(1.0, ParseD(_tbTocLineSpacing.Text, 1.5));
+            s.Level1Bold = _chkTocL1Bold.IsChecked == true;
+            s.RightAlignPageNumbers = _chkTocRightAlign.IsChecked == true;
+            s.InsertPageBreakAfter = _chkTocPageBreak.IsChecked == true;
+            return s;
+        }
+
+        private void ApplyCoverPresetToUi(int index)
+        {
+            if (_tbCoverFields == null) return;
+            if (index == 1) _tbCoverFields.Text = "课程名称\r\n实验名称\r\n院系班级\r\n姓名学号\r\n指导教师\r\n实验日期";
+            else if (index == 2) _tbCoverFields.Text = "课程名称\r\n班级\r\n姓名\r\n学号\r\n任课教师\r\n提交日期";
+            else if (index == 3) _tbCoverFields.Text = "项目名称\r\n申报单位\r\n项目负责人\r\n联系电话\r\n申报日期";
+            else _tbCoverFields.Text = "学院\r\n专业\r\n学生姓名\r\n学号\r\n指导教师\r\n完成日期";
+        }
+
+        private CoverBlockSpec ReadCoverSpecFromUi()
+        {
+            CoverBlockSpec spec = new CoverBlockSpec();
+            string[] lines = (_tbCoverFields.Text ?? "").Replace("\r\n", "\n").Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string t = lines[i].Trim();
+                if (t.Length == 0) continue;
+                int sep = t.IndexOfAny(new char[] { ':', '：' });
+                if (sep >= 0)
+                {
+                    spec.Fields.Add(new KeyValuePair<string, string>(t.Substring(0, sep).Trim(), t.Substring(sep + 1).Trim()));
+                }
+                else
+                {
+                    spec.Fields.Add(new KeyValuePair<string, string>(t, ""));
+                }
+            }
+            spec.LabelAlign = _cbCoverLabelAlign.SelectedIndex == 1 ? 2 : _cbCoverLabelAlign.SelectedIndex == 2 ? 0 : 4;
+            spec.UnderlineWidthCm = Math.Max(3.0, ParseD(_tbCoverWidthCm.Text, 6.5));
+            spec.RowHeightCm = Math.Max(0.6, ParseD(_tbCoverRowHeightCm.Text, 1.0));
+            spec.FontSizePt = ChineseTypography.ChineseSizes[Math.Max(0, _cbCoverSize.SelectedIndex)].Value;
+            spec.ValueCentered = _chkCoverValCenter.IsChecked == true;
+            spec.WithColon = _chkCoverColon.IsChecked == true;
+            return spec;
+        }
+
+        private void OpenRulerWindow(int mode)
+        {
+            double printableW = 14.65;
+            try { printableW = _word.GetActivePrintableWidthCm(); } catch { }
+
+            CoverBlockSpec initCover = ReadCoverSpecFromUi();
+            double leftCm;
+            double lblW;
+            double lineW;
+            int lblAlign;
+            double rowH;
+            if (_word.ReadCurrentCoverBlockMetrics(out leftCm, out lblW, out lineW, out lblAlign, out rowH))
+            {
+                initCover.LeftOffsetCm = leftCm;
+                initCover.LabelWidthCm = lblW;
+                initCover.UnderlineWidthCm = lineW;
+                initCover.LabelAlign = lblAlign;
+                initCover.RowHeightCm = rowH;
+            }
+
+            if (_rulerWindow != null)
+            {
+                try { _rulerWindow.Close(); } catch { }
+                _rulerWindow = null;
+            }
+
+            _rulerWindow = new CoverRulerWindow(
+                delegate() { return _word.GetActivePrintableWidthCm(); },
+                mode,
+                initCover,
+                delegate(CoverBlockSpec spec, bool insertNew)
+                {
+                    RunAction(insertNew ? "按标尺插入封面栏" : "应用标尺到封面栏", delegate
+                    {
+                        if (insertNew)
+                        {
+                            _word.InsertCoverInfoBlock(spec, _trackToggle.IsChecked == true);
+                            SetStatus("已按标尺尺寸插入新封面信息栏");
+                        }
+                        else
+                        {
+                            _word.UpdateCurrentCoverInfoBlock(spec, _trackToggle.IsChecked == true);
+                            SetStatus("已将标尺设置应用到当前封面栏");
+                        }
+                    });
+                },
+                delegate(double tabLeftCm, List<InlineTabSegment> segs, bool insertNew)
+                {
+                    RunAction(insertNew ? "按标尺插入下划线" : "更新当前行制表位", delegate
+                    {
+                        if (insertNew)
+                        {
+                            _word.InsertTabStopUnderlinesAtCursor(tabLeftCm, segs, _trackToggle.IsChecked == true);
+                            SetStatus("已按标尺插入制表下划线");
+                        }
+                        else
+                        {
+                            _word.ApplyTabStopsToCurrentParagraph(tabLeftCm, segs, _trackToggle.IsChecked == true);
+                            SetStatus("已更新当前行制表位");
+                        }
+                    });
+                });
+            _rulerWindow.Closed += delegate { _rulerWindow = null; };
+            _rulerWindow.Show();
+        }
+
+        private HeaderFooterSpec ReadHeaderFooterSpecFromUi()
+        {
+            HeaderFooterSpec s = new HeaderFooterSpec();
+            s.HeaderText = _tbHeaderText.Text.Trim();
+            s.HeaderAlign = Math.Max(0, _cbHeaderAlign.SelectedIndex);
+            s.HeaderBorderStyle = _cbHeaderBorder.SelectedIndex == 1 ? "double"
+                : _cbHeaderBorder.SelectedIndex == 2 ? "thick_thin"
+                : _cbHeaderBorder.SelectedIndex == 3 ? "none" : "single";
+            s.HeaderFontSizePt = _cbHeaderSize.SelectedIndex == 1 ? 10.5 : 9.0;
+            int pnIdx = _cbPageNumStyle.SelectedIndex;
+            s.PageNumberStyle = pnIdx == 1 ? "plain"
+                : pnIdx == 2 ? "cn"
+                : pnIdx == 3 ? "cn_total"
+                : pnIdx == 4 ? "slash"
+                : pnIdx == 5 ? "none" : "dash";
+            s.FooterAlign = Math.Max(0, _cbFooterAlign.SelectedIndex);
+            s.FooterText = _tbFooterText.Text.Trim();
+            s.DifferentFirstPage = _chkDiffFirstPage.IsChecked == true;
+            s.ApplyAllSections = _chkAllSections.IsChecked == true;
+            s.ExcludeCoverPageNumber = _chkExcludeCoverNum != null && _chkExcludeCoverNum.IsChecked == true;
+            s.LogoFilePath = _headerLogoPath ?? "";
+            s.LogoHeightCm = _tbHeaderLogoHeightCm != null ? Math.Max(0.3, Math.Min(3.0, ParseD(_tbHeaderLogoHeightCm.Text, 1.0))) : 1.0;
+            s.LogoPosition = (_cbHeaderLogoPos != null && _cbHeaderLogoPos.SelectedIndex == 1) ? "right"
+                : (_cbHeaderLogoPos != null && _cbHeaderLogoPos.SelectedIndex == 2) ? "center" : "left";
+            return s;
+        }
+
+        private void LoadHeaderFooterSilent()
+        {
+            try
+            {
+                HeaderFooterSpec cur = _word.ReadCurrentHeaderFooter();
+                if (_tbHeaderText != null && cur.HeaderText.Length > 0) _tbHeaderText.Text = cur.HeaderText;
+                if (_cbHeaderAlign != null) _cbHeaderAlign.SelectedIndex = Math.Max(0, Math.Min(2, cur.HeaderAlign));
+                if (_chkDiffFirstPage != null) _chkDiffFirstPage.IsChecked = cur.DifferentFirstPage;
+            }
+            catch { }
         }
 
         private void HandleFetchDoi()
@@ -1823,12 +2622,15 @@ namespace WordCraft
                     RefreshCustomStylesUi();
                 });
                 del.Padding = new Thickness(6, 1, 6, 1);
+                del.Margin = new Thickness(0);
+                del.VerticalAlignment = VerticalAlignment.Center;
                 DockPanel.SetDock(del, Dock.Right);
                 row.Children.Add(del);
                 Button apply = StyledButton(st.Name + " · " + st.Spec.FontEastAsia + " " + ChineseTypography.PtToChineseLabel(st.Spec.FontSizePt),
                     "SecondaryBtnStyle", delegate { ApplyQuickRule(st.Spec, st.Name); });
                 apply.HorizontalContentAlignment = HorizontalAlignment.Left;
                 apply.Margin = new Thickness(0, 0, 4, 0);
+                apply.VerticalAlignment = VerticalAlignment.Center;
                 row.Children.Add(apply);
                 _customStylesPanel.Children.Add(row);
             }
@@ -1851,12 +2653,13 @@ namespace WordCraft
         {
             if (_activeTemplate == null) return;
             _tplPreviewText.Text = string.Format(
-                "名称: {0}\n页边距(cm): 上{1} / 下{2} / 左{3} / 右{4}\n主标题: {5}\n一级标题: {6}\n二级标题: {7}\n正文: {8}\n表格: {9}",
+                "名称: {0}\n页边距(cm): 上{1} / 下{2} / 左{3} / 右{4}\n主标题: {5}\n一级标题: {6}\n二级标题: {7}\n三级标题: {8}\n正文: {9}\n表格: {10}",
                 _activeTemplate.Name,
                 _activeTemplate.TopMarginCm, _activeTemplate.BottomMarginCm,
                 _activeTemplate.LeftMarginCm, _activeTemplate.RightMarginCm,
                 _activeTemplate.Title.ToSummary(), _activeTemplate.Heading1.ToSummary(),
-                _activeTemplate.Heading2.ToSummary(), _activeTemplate.Body.ToSummary(),
+                _activeTemplate.Heading2.ToSummary(), _activeTemplate.Heading3.ToSummary(),
+                _activeTemplate.Body.ToSummary(),
                 _activeTemplate.ThreeLineTables ? "自动转为学术三线表（含行高优化）" : "保持原表边框");
         }
 
@@ -1948,6 +2751,8 @@ namespace WordCraft
                 DockPanel headerRow = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
                 Button del = StyledButton("删", "SecondaryBtnStyle", delegate { _tables.RemoveAt(idx); RefreshTablePoolUi(); });
                 del.Padding = new Thickness(6, 1, 6, 1);
+                del.Margin = new Thickness(0);
+                del.VerticalAlignment = VerticalAlignment.Center;
                 DockPanel.SetDock(del, Dock.Right);
                 headerRow.Children.Add(del);
                 headerRow.Children.Add(new TextBlock { Text = item.Caption + " (" + item.Headers.Length + "列×" + (item.Rows.Count + 1) + "行)", VerticalAlignment = VerticalAlignment.Center, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });
@@ -1966,7 +2771,7 @@ namespace WordCraft
                         SetStatus("已插入普通表格「" + item.Caption + "」（" + Convert.ToString(_cbTblBorderPreset.SelectedItem) + "）");
                     });
                 });
-                insStd.Margin = new Thickness(0, 0, 4, 0);
+                insStd.VerticalAlignment = VerticalAlignment.Center;
                 btnRow.Children.Add(insStd);
                 Button ins = StyledButton("插三线表", "PrimaryBtnStyle", delegate
                 {
@@ -2068,6 +2873,8 @@ namespace WordCraft
                 DockPanel row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
                 Button jBtn = StyledButton("定位", "SecondaryBtnStyle", delegate { _word.JumpToRangeStart(cur.RangeStart); });
                 jBtn.Padding = new Thickness(6, 1, 6, 1);
+                jBtn.Margin = new Thickness(0);
+                jBtn.VerticalAlignment = VerticalAlignment.Center;
                 DockPanel.SetDock(jBtn, Dock.Right);
                 row.Children.Add(jBtn);
 
@@ -2084,7 +2891,8 @@ namespace WordCraft
                         });
                     });
                     addCapBtn.Padding = new Thickness(6, 1, 6, 1);
-                    addCapBtn.Margin = new Thickness(0, 0, 3, 0);
+                    addCapBtn.Margin = new Thickness(0, 0, 4, 0);
+                    addCapBtn.VerticalAlignment = VerticalAlignment.Center;
                     DockPanel.SetDock(addCapBtn, Dock.Right);
                     row.Children.Add(addCapBtn);
                     row.Children.Add(new TextBlock { Text = cur.FullText, FontSize = 11, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
@@ -2102,7 +2910,8 @@ namespace WordCraft
                         });
                     });
                     rBtn.Padding = new Thickness(6, 1, 6, 1);
-                    rBtn.Margin = new Thickness(0, 0, 3, 0);
+                    rBtn.Margin = new Thickness(0, 0, 4, 0);
+                    rBtn.VerticalAlignment = VerticalAlignment.Center;
                     DockPanel.SetDock(rBtn, Dock.Right);
                     row.Children.Add(rBtn);
                     row.Children.Add(new TextBlock { Text = cur.FullText, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
@@ -2183,6 +2992,8 @@ namespace WordCraft
                     DockPanel row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
                     Button jBtn = StyledButton("定位", "SecondaryBtnStyle", delegate { _word.JumpToRangeStart(cur.RangeStart); });
                     jBtn.Padding = new Thickness(6, 1, 6, 1);
+                    jBtn.Margin = new Thickness(0);
+                    jBtn.VerticalAlignment = VerticalAlignment.Center;
                     DockPanel.SetDock(jBtn, Dock.Right);
                     row.Children.Add(jBtn);
                     if (hasNum)
@@ -2197,7 +3008,8 @@ namespace WordCraft
                             });
                         });
                         rBtn.Padding = new Thickness(6, 1, 6, 1);
-                        rBtn.Margin = new Thickness(0, 0, 3, 0);
+                        rBtn.Margin = new Thickness(0, 0, 4, 0);
+                        rBtn.VerticalAlignment = VerticalAlignment.Center;
                         DockPanel.SetDock(rBtn, Dock.Right);
                         row.Children.Add(rBtn);
                     }
@@ -2267,7 +3079,25 @@ namespace WordCraft
                     _diagBanner.Visibility = Visibility.Collapsed;
                 }
 
-                _imageRulerPanel.Visibility = snap.HasImage ? Visibility.Visible : Visibility.Collapsed;
+                if (_lblImgSelectionHint != null)
+                {
+                    if (snap.HasImage)
+                    {
+                        _lblImgSelectionHint.Text = string.Format("已选中图片（当前宽 {0:0.##} cm），拖动滑块实时等比缩放：", snap.ImageWidthCm);
+                        _lblImgSelectionHint.Foreground = AccentBrush;
+                        if (snap.ImageWidthCm >= 1.0 && _nsImgWidth != null)
+                        {
+                            _updatingUi = true;
+                            _nsImgWidth.SetSilent(snap.ImageWidthCm);
+                            _updatingUi = false;
+                        }
+                    }
+                    else
+                    {
+                        _lblImgSelectionHint.Text = "在文档中点击选中任意图片后，拖动滑块可实时等比缩放：";
+                        _lblImgSelectionHint.Foreground = MutedBrush;
+                    }
+                }
                 BuildTableColsRulerUi(snap.InTable ? snap.TableColPercents : new double[0]);
             }
             catch { }

@@ -145,9 +145,12 @@ namespace WordCraft
             string ind = HangingChars > 0
                 ? string.Format("悬挂{0:0.#}字", HangingChars)
                 : FirstLineChars > 0 ? string.Format("首行{0:0.#}字", FirstLineChars) : "无缩进";
-            return string.Format("{0} + {1} | {2}({3:0.#}pt) | {4} | {5} | {6}{7}",
+            string spInfo = SpaceAfterPt > 0.05
+                ? string.Format("段前{0:0.#}磅/段后{1:0.#}磅", SpaceBeforePt, SpaceAfterPt)
+                : string.Format("段前{0:0.#}磅", SpaceBeforePt);
+            return string.Format("{0} + {1} | {2}({3:0.#}pt) | {4} | {5} | {6} | {7}{8}",
                 FontEastAsia, FontAscii, ChineseTypography.PtToChineseLabel(FontSizePt), FontSizePt,
-                ls, ind, align, Bold ? " | 加粗" : "");
+                ls, spInfo, ind, align, Bold ? " | 加粗" : "");
         }
     }
 
@@ -306,6 +309,137 @@ namespace WordCraft
             Level = 1;
             DisplayText = "";
             StyleName = "";
+        }
+    }
+
+    public class TocTemplateSpec
+    {
+        public string Name { get; set; }
+        public string TitleText { get; set; }
+        public string TitleFontEa { get; set; }
+        public string TitleFontAscii { get; set; }
+        public double TitleSizePt { get; set; }
+        public bool TitleBold { get; set; }
+        public int TitleAlign { get; set; } // 0=left, 1=center
+        public int MaxLevel { get; set; } // 1..3
+        public int LeaderStyle { get; set; } // 1=dots, 2=dashes, 0=none
+        public bool RightAlignPageNumbers { get; set; }
+        public string Level1FontEa { get; set; }
+        public double Level1SizePt { get; set; }
+        public bool Level1Bold { get; set; }
+        public string Level2FontEa { get; set; }
+        public double Level2SizePt { get; set; }
+        public string Level3FontEa { get; set; }
+        public double Level3SizePt { get; set; }
+        public double LineSpacingMultiple { get; set; }
+        public bool InsertPageBreakAfter { get; set; }
+
+        public TocTemplateSpec()
+        {
+            Name = "中文学术论文标准目录";
+            TitleText = "目  录";
+            TitleFontEa = "黑体";
+            TitleFontAscii = "Times New Roman";
+            TitleSizePt = 16.0;
+            TitleBold = true;
+            TitleAlign = 1;
+            MaxLevel = 3;
+            LeaderStyle = 1;
+            RightAlignPageNumbers = true;
+            Level1FontEa = "黑体";
+            Level1SizePt = 12.0;
+            Level1Bold = true;
+            Level2FontEa = "宋体";
+            Level2SizePt = 12.0;
+            Level3FontEa = "宋体";
+            Level3SizePt = 12.0;
+            LineSpacingMultiple = 1.5;
+            InsertPageBreakAfter = true;
+        }
+    }
+
+    public class CoverBlockSpec
+    {
+        public List<KeyValuePair<string, string>> Fields { get; set; }
+        public int LabelAlign { get; set; } // 4=distribute, 2=right, 0=left
+        public double UnderlineWidthCm { get; set; }
+        public double RowHeightCm { get; set; }
+        public string FontEa { get; set; }
+        public string FontAscii { get; set; }
+        public double FontSizePt { get; set; }
+        public bool ValueCentered { get; set; }
+        public bool WithColon { get; set; }
+        public double LeftOffsetCm { get; set; } // <0 = auto-center, >=0 = explicit left offset from left margin
+        public double LabelWidthCm { get; set; } // <=0 = auto-calc, >0 = explicit col 1 width
+
+        public CoverBlockSpec()
+        {
+            Fields = new List<KeyValuePair<string, string>>();
+            LabelAlign = 4;
+            UnderlineWidthCm = 6.5;
+            RowHeightCm = 1.0;
+            FontEa = "宋体";
+            FontAscii = "Times New Roman";
+            FontSizePt = 14.0;
+            ValueCentered = true;
+            WithColon = true;
+            LeftOffsetCm = -1.0;
+            LabelWidthCm = 0.0;
+        }
+    }
+
+    public class InlineTabSegment
+    {
+        public string Prefix { get; set; }
+        public double EndCm { get; set; }
+        public string Suffix { get; set; }
+
+        public InlineTabSegment()
+        {
+            Prefix = "";
+            EndCm = 5.0;
+            Suffix = "";
+        }
+
+        public InlineTabSegment(string prefix, double endCm, string suffix)
+        {
+            Prefix = prefix ?? "";
+            EndCm = endCm;
+            Suffix = suffix ?? "";
+        }
+    }
+
+    public class HeaderFooterSpec
+    {
+        public string HeaderText { get; set; }
+        public int HeaderAlign { get; set; } // 0=left, 1=center, 2=right
+        public string HeaderBorderStyle { get; set; } // "single" | "double" | "thick_thin" | "none"
+        public double HeaderFontSizePt { get; set; }
+        public string FooterText { get; set; }
+        public string PageNumberStyle { get; set; } // "dash" | "plain" | "cn" | "cn_total" | "slash" | "none"
+        public int FooterAlign { get; set; } // 0=left, 1=center, 2=right
+        public bool DifferentFirstPage { get; set; }
+        public bool ApplyAllSections { get; set; }
+        public bool ExcludeCoverPageNumber { get; set; }
+        public string LogoFilePath { get; set; }
+        public double LogoHeightCm { get; set; }
+        public string LogoPosition { get; set; } // "left" | "right" | "center"
+
+        public HeaderFooterSpec()
+        {
+            HeaderText = "";
+            HeaderAlign = 1;
+            HeaderBorderStyle = "single";
+            HeaderFontSizePt = 9.0;
+            FooterText = "";
+            PageNumberStyle = "dash";
+            FooterAlign = 1;
+            DifferentFirstPage = true;
+            ApplyAllSections = true;
+            ExcludeCoverPageNumber = false;
+            LogoFilePath = "";
+            LogoHeightCm = 1.0;
+            LogoPosition = "left";
         }
     }
 }

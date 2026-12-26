@@ -412,6 +412,150 @@ class Program
             AssertEqual("Undo one more step", "x =", undoOneMore);
             AssertEqual("Redo restores character", "x = 1", redoBack);
 
+            // 17. Template spacing-before recognition (w:before & w:beforeLines) + TOC presets
+            string tmpSpDocx = Path.Combine(Path.GetTempPath(), "wc_sp_test_" + Guid.NewGuid().ToString("N") + ".docx");
+            try
+            {
+                using (ZipArchive zip = ZipFile.Open(tmpSpDocx, ZipArchiveMode.Create))
+                {
+                    ZipArchiveEntry stEntry = zip.CreateEntry("word/styles.xml");
+                    using (StreamWriter sw = new StreamWriter(stEntry.Open()))
+                    {
+                        sw.Write(@"<?xml version=""1.0"" encoding=""UTF-8""?>
+<w:styles xmlns:w=""http://schemas.openxmlformats.org/wordprocessingml/2006/main"">
+  <w:style w:type=""paragraph"" w:styleId=""Heading1"">
+    <w:name w:val=""heading 1""/>
+    <w:rPr><w:sz w:val=""32""/></w:rPr>
+    <w:pPr><w:spacing w:before=""360"" w:after=""120""/></w:pPr>
+  </w:style>
+  <w:style w:type=""paragraph"" w:styleId=""Heading2"">
+    <w:name w:val=""heading 2""/>
+    <w:rPr><w:sz w:val=""28""/></w:rPr>
+    <w:pPr><w:spacing w:beforeLines=""50"" w:afterLines=""25""/></w:pPr>
+  </w:style>
+</w:styles>");
+                    }
+                }
+                DocumentTemplate spTpl = TemplateParser.ParseDocxTemplate(tmpSpDocx);
+                AssertTrue("TemplateParser w:before=360 -> 18pt", Math.Abs(spTpl.Heading1.SpaceBeforePt - 18.0) < 0.1);
+                AssertTrue("TemplateParser w:after=120 -> 6pt", Math.Abs(spTpl.Heading1.SpaceAfterPt - 6.0) < 0.1);
+                AssertTrue("TemplateParser w:beforeLines=50 -> 7pt (14pt*0.5)", Math.Abs(spTpl.Heading2.SpaceBeforePt - 7.0) < 0.2);
+                AssertTrue("StyleRuleSpec.ToSummary includes 段前", spTpl.Heading1.ToSummary().Contains("段前18磅"));
+            }
+            finally
+            {
+                if (File.Exists(tmpSpDocx)) File.Delete(tmpSpDocx);
+            }
+            AssertTrue("GetBuiltInTocTemplates count == 3", TemplateParser.GetBuiltInTocTemplates().Count == 3);
+
+            // 18. CoverBlockSpec, HeaderFooterSpec, InlineTabSegment defaults & ruler clamping
+            CoverBlockSpec cbDef = new CoverBlockSpec();
+            AssertTrue("CoverBlockSpec default LeftOffsetCm < 0", cbDef.LeftOffsetCm < 0);
+            AssertTrue("CoverBlockSpec default LabelWidthCm == 0", cbDef.LabelWidthCm == 0.0);
+
+            HeaderFooterSpec hfDef = new HeaderFooterSpec();
+            AssertTrue("HeaderFooterSpec default ExcludeCoverPageNumber false", !hfDef.ExcludeCoverPageNumber);
+            AssertEqual("HeaderFooterSpec default LogoPosition left", "left", hfDef.LogoPosition);
+            AssertTrue("HeaderFooterSpec default LogoHeightCm == 1.0", Math.Abs(hfDef.LogoHeightCm - 1.0) < 0.001);
+
+            double rx1 = -2.0, rx2 = -1.0, rx3 = 20.0;
+            CoverRulerWindow.ClampCoverRuler(ref rx1, ref rx2, ref rx3, 14.65);
+            AssertTrue("ClampCoverRuler X1 >= 0", rx1 >= 0.0);
+            AssertTrue("ClampCoverRuler X2 - X1 >= 1.5", rx2 - rx1 >= 1.49);
+            AssertTrue("ClampCoverRuler X3 - X2 >= 2.0", rx3 - rx2 >= 1.99);
+            AssertTrue("ClampCoverRuler X3 <= 14.65", rx3 <= 14.65);
+
+            List<InlineTabSegment> tabList = new List<InlineTabSegment>();
+            tabList.Add(new InlineTabSegment("A", 0.2, ""));
+            tabList.Add(new InlineTabSegment("B", 0.4, ""));
+            tabList.Add(new InlineTabSegment("C", 18.0, ""));
+            CoverRulerWindow.ClampTabStops(tabList, 14.65);
+            AssertTrue("ClampTabStops seg0 >= 1.0", tabList[0].EndCm >= 1.0);
+            AssertTrue("ClampTabStops ascending gap 0->1", tabList[1].EndCm - tabList[0].EndCm >= 0.79);
+            AssertTrue("ClampTabStops ascending gap 1->2", tabList[2].EndCm - tabList[1].EndCm >= 0.79);
+            AssertTrue("ClampTabStops ceiling <= 14.65", tabList[2].EndCm <= 14.65);
+
+            double leftCmNeg = -1.5;
+            List<InlineTabSegment> tabLeftTest = new List<InlineTabSegment>();
+            tabLeftTest.Add(new InlineTabSegment("姓名：", 1.2, ""));
+            tabLeftTest.Add(new InlineTabSegment("学号：", 5.0, ""));
+            CoverRulerWindow.ClampTabStops(ref leftCmNeg, tabLeftTest, 14.65);
+            AssertTrue("ClampTabStops negative left -> 0", leftCmNeg == 0.0);
+
+            double leftCmPush = 4.0;
+            List<InlineTabSegment> tabPushTest = new List<InlineTabSegment>();
+            tabPushTest.Add(new InlineTabSegment("姓名：", 3.0, ""));
+            tabPushTest.Add(new InlineTabSegment("学号：", 4.2, ""));
+            CoverRulerWindow.ClampTabStops(ref leftCmPush, tabPushTest, 14.65);
+            AssertTrue("ClampTabStops pushes seg0 >= left+1.0", tabPushTest[0].EndCm >= leftCmPush + 0.99);
+            AssertTrue("ClampTabStops keeps seg1 >= seg0+0.8", tabPushTest[1].EndCm >= tabPushTest[0].EndCm + 0.79);
+
+            double leftCmMax = 20.0;
+            List<InlineTabSegment> tabMaxTest = new List<InlineTabSegment>();
+            tabMaxTest.Add(new InlineTabSegment("姓名：", 2.0, ""));
+            tabMaxTest.Add(new InlineTabSegment("学号：", 4.0, ""));
+            CoverRulerWindow.ClampTabStops(ref leftCmMax, tabMaxTest, 14.65);
+            AssertTrue("ClampTabStops caps left <= pageW-1.8", leftCmMax <= 14.65 - 1.79);
+            AssertTrue("ClampTabStops max ceiling <= pageW", tabMaxTest[1].EndCm <= 14.65);
+
+            Exception rulerErr = null;
+            bool rulerCreated = false;
+            System.Threading.Thread rulerSta = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    CoverRulerWindow win0 = new CoverRulerWindow(14.65, 0, cbDef, null, null);
+                    CoverRulerWindow win1 = new CoverRulerWindow(14.65, 1, cbDef, null, null);
+                    rulerCreated = (win0 != null && win0.Width >= 600 && win1 != null && win1.Width >= 600);
+                    win0.Close();
+                    win1.Close();
+                }
+                catch (Exception ex)
+                {
+                    rulerErr = ex;
+                }
+            });
+            rulerSta.SetApartmentState(System.Threading.ApartmentState.STA);
+            rulerSta.Start();
+            rulerSta.Join();
+            if (rulerErr != null) throw rulerErr;
+            AssertTrue("CoverRulerWindow STA instantiation succeeds (Mode 0 & Mode 1)", rulerCreated);
+
+            // 19. ToUpperCase, MoveTabGroupLeft rigid translation & live-width ruler constructor
+            AssertEqual("ToUpperCase basic", "HELLO WORD 123", ChineseTypography.ToUpperCase("hello Word 123"));
+
+            double gLeft = 2.0;
+            List<InlineTabSegment> gSegs = new List<InlineTabSegment>();
+            gSegs.Add(new InlineTabSegment("", 4.2, "年"));
+            gSegs.Add(new InlineTabSegment("", 6.1, "月"));
+            gSegs.Add(new InlineTabSegment("", 9.5, "日"));
+            CoverRulerWindow.MoveTabGroupLeft(ref gLeft, gSegs, 4.6, 14.65);
+            AssertTrue("MoveTabGroupLeft shifts left -> 4.60", Math.Abs(gLeft - 4.6) < 0.01);
+            AssertTrue("MoveTabGroupLeft preserves span 0", Math.Abs((gSegs[0].EndCm - gLeft) - 2.2) < 0.02);
+            AssertTrue("MoveTabGroupLeft preserves span 2", Math.Abs((gSegs[2].EndCm - gLeft) - 7.5) < 0.02);
+
+            CoverRulerWindow.MoveTabGroupLeft(ref gLeft, gSegs, 12.0, 14.65);
+            AssertTrue("MoveTabGroupLeft caps at right margin", Math.Abs(gSegs[2].EndCm - 14.65) < 0.02);
+            AssertTrue("MoveTabGroupLeft preserves total width against edge", Math.Abs((gSegs[2].EndCm - gLeft) - 7.5) < 0.02);
+
+            Exception liveErr = null;
+            bool liveOk = false;
+            System.Threading.Thread liveSta = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    CoverRulerWindow winLive = new CoverRulerWindow(delegate() { return 37.0; }, 1, cbDef, null, null);
+                    liveOk = (winLive != null);
+                    winLive.Close();
+                }
+                catch (Exception ex) { liveErr = ex; }
+            });
+            liveSta.SetApartmentState(System.Threading.ApartmentState.STA);
+            liveSta.Start();
+            liveSta.Join();
+            if (liveErr != null) throw liveErr;
+            AssertTrue("CoverRulerWindow live A3 landscape width ctor succeeds", liveOk);
+
             Console.WriteLine("ALL TESTS PASSED");
             return 0;
         }
