@@ -556,6 +556,328 @@ class Program
             if (liveErr != null) throw liveErr;
             AssertTrue("CoverRulerWindow live A3 landscape width ctor succeeds", liveOk);
 
+            // 20. Fake citation parser & FakeCitationWindow STA instantiation
+            List<int> fcNums;
+            bool fcRange;
+            AssertTrue("ParseFakeBib [1]", WordService.ParseFakeBibCitationSpec("[1]", out fcNums, out fcRange) && fcNums.Count == 1 && fcNums[0] == 1 && !fcRange);
+            AssertTrue("ParseFakeBib [2,4]", WordService.ParseFakeBibCitationSpec("[2,4]", out fcNums, out fcRange) && fcNums.Count == 2 && fcNums[0] == 2 && fcNums[1] == 4 && !fcRange);
+            AssertTrue("ParseFakeBib [1-3]", WordService.ParseFakeBibCitationSpec("[1-3]", out fcNums, out fcRange) && fcNums.Count == 2 && fcNums[0] == 1 && fcNums[1] == 3 && fcRange);
+            AssertTrue("ParseFakeBib rejects [2024]", !WordService.ParseFakeBibCitationSpec("[2024]", out fcNums, out fcRange));
+            AssertTrue("ParseFakeBib rejects [0]", !WordService.ParseFakeBibCitationSpec("[0]", out fcNums, out fcRange));
+            AssertTrue("ParseFakeBib rejects [5-2]", !WordService.ParseFakeBibCitationSpec("[5-2]", out fcNums, out fcRange));
+            AssertTrue("ParseFakeBib rejects [abc]", !WordService.ParseFakeBibCitationSpec("[abc]", out fcNums, out fcRange));
+
+            Exception fcWinErr = null;
+            bool fcWinOk = false;
+            System.Threading.Thread fcSta = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    FakeCitationItem sampleBib = new FakeCitationItem { Kind = "bib", RawText = "[1]", ContextPreview = "…实验[1]表明…", CanConvert = true, TargetPreview = "[1] 测试文献" };
+                    AssertTrue("FakeCitationItem default TargetRangeStart == -1", sampleBib.TargetRangeStart == -1);
+                    sampleBib.TargetRangeStart = 120;
+                    List<FakeCitationItem> sampleItems = new List<FakeCitationItem>();
+                    sampleItems.Add(sampleBib);
+                    sampleItems.Add(new FakeCitationItem { Kind = "figure", RawText = "图1", ContextPreview = "…如图1所示…", CanConvert = false, TargetPreview = "未找到图 1" });
+                    FakeCitationWindow win = new FakeCitationWindow(sampleItems, null, null, null, null, null);
+                    fcWinOk = (win != null && win.Width >= 640);
+                    win.Close();
+                }
+                catch (Exception ex) { fcWinErr = ex; }
+            });
+            fcSta.SetApartmentState(System.Threading.ApartmentState.STA);
+            fcSta.Start();
+            fcSta.Join();
+            if (fcWinErr != null) throw fcWinErr;
+            AssertTrue("FakeCitationWindow STA instantiation succeeds", fcWinOk);
+
+            // 21. Complex figure/table/equation numbering normalization, resolution & equation parsing
+            AssertEqual("NormalizeObjectNumberKey 4 - 1", "4-1", WordService.NormalizeObjectNumberKey("4 - 1"));
+            AssertEqual("NormalizeObjectNumberKey 4–1 en-dash", "4-1", WordService.NormalizeObjectNumberKey("4–1"));
+            AssertEqual("NormalizeObjectNumberKey 4.1", "4.1", WordService.NormalizeObjectNumberKey("4.1"));
+            AssertEqual("NormalizeObjectNumberKey a-1", "A-1", WordService.NormalizeObjectNumberKey("a-1"));
+            AssertEqual("NormalizeObjectNumberKey 4-1（a）", "4-1(A)", WordService.NormalizeObjectNumberKey("4-1（a）"));
+            AssertEqual("NormalizeObjectNumberKey (4-1)", "4-1", WordService.NormalizeObjectNumberKey("(4-1)"));
+            AssertEqual("NormalizeObjectNumberKey 图 4-1", "4-1", WordService.NormalizeObjectNumberKey("图 4-1"));
+
+            Dictionary<string, string> mockMap = new Dictionary<string, string>();
+            mockMap["4-1"] = "图 4-1";
+            mockMap["A-1"] = "图 A-1";
+            string resVal;
+            string resKey;
+            bool resSub;
+            AssertTrue("TryResolve exact 4-1", WordService.TryResolveTargetObject("4-1", mockMap, out resVal, out resKey, out resSub) && resKey == "4-1" && !resSub);
+            AssertTrue("TryResolve subfigure 4-1(a) -> 4-1", WordService.TryResolveTargetObject("4-1(a)", mockMap, out resVal, out resKey, out resSub) && resKey == "4-1" && resSub);
+            AssertTrue("TryResolve separator 4.1 -> 4-1", WordService.TryResolveTargetObject("4.1", mockMap, out resVal, out resKey, out resSub) && resKey == "4-1" && !resSub);
+            AssertTrue("TryResolve appendix a-1 -> A-1", WordService.TryResolveTargetObject("a-1", mockMap, out resVal, out resKey, out resSub) && resKey == "A-1" && !resSub);
+
+            string eqRaw, eqNum, eqPre;
+            AssertTrue("ExtractEq 式(4-1)", WordService.ExtractEquationFakeRef("式(4-1)如下", false, "", out eqRaw, out eqNum, out eqPre) && eqRaw == "式(4-1)" && eqNum == "4-1" && eqPre == "式");
+            AssertTrue("ExtractEq 公式 4-1", WordService.ExtractEquationFakeRef("式 4-1表明", true, "公", out eqRaw, out eqNum, out eqPre) && eqRaw == "公式 4-1" && eqNum == "4-1" && eqPre == "公式");
+            AssertTrue("ExtractEq 式 4.2", WordService.ExtractEquationFakeRef("式 4.2可知", false, "由", out eqRaw, out eqNum, out eqPre) && eqRaw == "式 4.2" && eqNum == "4.2" && eqPre == "式");
+            AssertTrue("ExtractEq 方程(A-1)", WordService.ExtractEquationFakeRef("方程(A-1)求解", false, "", out eqRaw, out eqNum, out eqPre) && eqRaw == "方程(A-1)" && eqNum == "A-1" && eqPre == "方程");
+            AssertTrue("ExtractEq Eq.(4-1)", WordService.ExtractEquationFakeRef("Eq.(4-1) gives", false, "", out eqRaw, out eqNum, out eqPre) && eqRaw == "Eq.(4-1)" && eqNum == "4-1" && eqPre == "Eq.");
+            AssertTrue("ExtractEq rejects 方式1", !WordService.ExtractEquationFakeRef("式1用于", false, "方", out eqRaw, out eqNum, out eqPre));
+            AssertTrue("ExtractEq rejects 模式2", !WordService.ExtractEquationFakeRef("式2切换", false, "模", out eqRaw, out eqNum, out eqPre));
+            AssertTrue("ExtractEq rejects 格式1", !WordService.ExtractEquationFakeRef("式1输出", false, "格", out eqRaw, out eqNum, out eqPre));
+
+            // 22. Per-document reference storage isolation (fixes cross-document leak bug)
+            AssertTrue("IsPersistableDocumentKey real win path", TemplateParser.IsPersistableDocumentKey(@"D:\docs\paperA.docx"));
+            AssertTrue("IsPersistableDocumentKey real posix path", TemplateParser.IsPersistableDocumentKey("/tmp/paperA.docx"));
+            AssertTrue("IsPersistableDocumentKey rejects unsaved 文档1", !TemplateParser.IsPersistableDocumentKey("文档1"));
+            AssertTrue("IsPersistableDocumentKey rejects unsaved Document1", !TemplateParser.IsPersistableDocumentKey("Document1"));
+            AssertTrue("IsPersistableDocumentKey rejects empty", !TemplateParser.IsPersistableDocumentKey(""));
+
+            string docAKey = @"D:\__wc_unit_test__\doc_alpha_" + Guid.NewGuid().ToString("N") + ".docx";
+            string docBKey = @"D:\__wc_unit_test__\doc_beta_" + Guid.NewGuid().ToString("N") + ".docx";
+            string fileA = TemplateParser.GetDocumentRefFilePath(docAKey);
+            string fileB = TemplateParser.GetDocumentRefFilePath(docBKey);
+            AssertTrue("GetDocumentRefFilePath distinct per doc", fileA.Length > 0 && fileB.Length > 0 && fileA != fileB);
+            try
+            {
+                List<ReferenceItem> refsA = new List<ReferenceItem>();
+                ReferenceItem ra = new ReferenceItem();
+                ra.Id = "doc_a_ref_1";
+                ra.Title = "文档A专属文献";
+                ra.IsUserAdded = true;
+                refsA.Add(ra);
+                TemplateParser.SaveReferencesForDocument(docAKey, refsA);
+
+                List<ReferenceItem> refsB = new List<ReferenceItem>();
+                ReferenceItem rb = new ReferenceItem();
+                rb.Id = "doc_b_ref_1";
+                rb.Title = "文档B专属文献";
+                rb.IsUserAdded = true;
+                refsB.Add(rb);
+                TemplateParser.SaveReferencesForDocument(docBKey, refsB);
+
+                List<ReferenceItem> loadedA = TemplateParser.LoadReferencesForDocument(docAKey);
+                List<ReferenceItem> loadedB = TemplateParser.LoadReferencesForDocument(docBKey);
+                List<ReferenceItem> loadedUnsaved = TemplateParser.LoadReferencesForDocument("文档1");
+                AssertTrue("Doc A loads only Doc A ref", loadedA.Count == 1 && loadedA[0].Id == "doc_a_ref_1");
+                AssertTrue("Doc B loads only Doc B ref", loadedB.Count == 1 && loadedB[0].Id == "doc_b_ref_1");
+                AssertTrue("Unsaved 文档1 loads empty", loadedUnsaved.Count == 0);
+
+                // Saving empty list deletes per-doc draft file cleanly
+                TemplateParser.SaveReferencesForDocument(docAKey, new List<ReferenceItem>());
+                AssertTrue("Empty save removes Doc A draft file", !File.Exists(fileA));
+                AssertTrue("Doc B draft file untouched", File.Exists(fileB));
+            }
+            finally
+            {
+                if (File.Exists(fileA)) File.Delete(fileA);
+                if (File.Exists(fileB)) File.Delete(fileB);
+            }
+
+            // 23. Hierarchical sub-numbering engine (equations / figures / tables: 1-1, 1-2, ...)
+            int pm, ps;
+            AssertTrue("TryParseMainSubNumber (1-2)", WordService.TryParseMainSubNumber("(1-2)", out pm, out ps) && pm == 1 && ps == 2);
+            AssertTrue("TryParseMainSubNumber 图 3-1", WordService.TryParseMainSubNumber("图 3-1", out pm, out ps) && pm == 3 && ps == 1);
+            AssertTrue("TryParseMainSubNumber 表 2–4", WordService.TryParseMainSubNumber("表 2–4", out pm, out ps) && pm == 2 && ps == 4);
+            AssertTrue("TryParseMainSubNumber rejects (1)", !WordService.TryParseMainSubNumber("(1)", out pm, out ps));
+
+            List<string> hFlat = WordService.ComputeHierarchicalNumbers(new bool[] { false, false, false });
+            AssertEqual("Hierarchical flat", "1,2,3", string.Join(",", hFlat.ToArray()));
+
+            List<string> hSub2 = WordService.ComputeHierarchicalNumbers(new bool[] { false, true, false });
+            AssertEqual("Hierarchical make idx1 child", "1-1,1-2,2", string.Join(",", hSub2.ToArray()));
+
+            List<string> hSub3 = WordService.ComputeHierarchicalNumbers(new bool[] { false, true, true });
+            AssertEqual("Hierarchical 3-item group", "1-1,1-2,1-3", string.Join(",", hSub3.ToArray()));
+
+            List<string> hSplit = WordService.ComputeHierarchicalNumbers(new bool[] { false, false, true });
+            AssertEqual("Hierarchical split at idx1", "1,2-1,2-2", string.Join(",", hSplit.ToArray()));
+
+            bool[] inf1 = WordService.InferChildFlagsFromLabels(new List<string> { "(2-1)", "(2-2)", "(5)" });
+            AssertEqual("Infer & renumber after delete", "1-1,1-2,2", string.Join(",", WordService.ComputeHierarchicalNumbers(inf1).ToArray()));
+
+            bool[] infOrphan = WordService.InferChildFlagsFromLabels(new List<string> { "(1-1)", "(2)" });
+            AssertEqual("Infer orphan collapses back to single", "1,2", string.Join(",", WordService.ComputeHierarchicalNumbers(infOrphan).ToArray()));
+
+            // 24. Unified per-document asset pool persistence (Option A: refs + images + tables)
+            string aDocA = @"D:\__wc_unit_test__\assets_alpha_" + Guid.NewGuid().ToString("N") + ".docx";
+            string aDocB = @"D:\__wc_unit_test__\assets_beta_" + Guid.NewGuid().ToString("N") + ".docx";
+            string aFileA = TemplateParser.GetDocumentAssetFilePath(aDocA);
+            string aFileB = TemplateParser.GetDocumentAssetFilePath(aDocB);
+            AssertTrue("GetDocumentAssetFilePath distinct per doc", aFileA.Length > 0 && aFileB.Length > 0 && aFileA != aFileB);
+            AssertEqual("GetDocumentAssetFilePath empty for unsaved", "", TemplateParser.GetDocumentAssetFilePath("文档1"));
+            try
+            {
+                DocumentAssetDrafts dA = new DocumentAssetDrafts();
+                dA.ReferenceDrafts.Add(new ReferenceItem { Id = "r_a", Title = "Alpha Ref", IsUserAdded = true });
+                dA.Images.Add(new ImageAssetItem { Id = "img_a", FilePath = @"C:\img\a.png", Caption = "Alpha 图", WidthCm = 12.5 });
+                TableAssetItem tA = new TableAssetItem { Id = "tbl_a", Caption = "Alpha 表", Headers = new string[] { "列1", "列2" } };
+                tA.Rows.Add(new string[] { "1", "2" });
+                dA.Tables.Add(tA);
+                TemplateParser.SaveAssetDraftsForDocument(aDocA, dA);
+
+                DocumentAssetDrafts dB = new DocumentAssetDrafts();
+                dB.Images.Add(new ImageAssetItem { Id = "img_b", FilePath = @"C:\img\b.png", Caption = "Beta 图", WidthCm = 10.0 });
+                TemplateParser.SaveAssetDraftsForDocument(aDocB, dB);
+
+                DocumentAssetDrafts lA = TemplateParser.LoadAssetDraftsForDocument(aDocA);
+                DocumentAssetDrafts lB = TemplateParser.LoadAssetDraftsForDocument(aDocB);
+                DocumentAssetDrafts lU = TemplateParser.LoadAssetDraftsForDocument("文档1");
+                AssertTrue("AssetDrafts A refs/imgs/tbls isolated", lA.ReferenceDrafts.Count == 1 && lA.Images.Count == 1 && lA.Tables.Count == 1 && lA.Images[0].Caption == "Alpha 图" && lA.Tables[0].Caption == "Alpha 表");
+                AssertTrue("AssetDrafts B refs/imgs/tbls isolated", lB.ReferenceDrafts.Count == 0 && lB.Images.Count == 1 && lB.Tables.Count == 0 && lB.Images[0].Caption == "Beta 图");
+                AssertTrue("AssetDrafts unsaved doc empty", lU.ReferenceDrafts.Count == 0 && lU.Images.Count == 0 && lU.Tables.Count == 0);
+
+                // Empty save cleans up file cleanly
+                TemplateParser.SaveAssetDraftsForDocument(aDocA, new DocumentAssetDrafts());
+                AssertTrue("Empty AssetDrafts save deletes file A", !File.Exists(aFileA));
+                AssertTrue("AssetDrafts file B untouched", File.Exists(aFileB));
+            }
+            finally
+            {
+                if (File.Exists(aFileA)) File.Delete(aFileA);
+                if (File.Exists(aFileB)) File.Delete(aFileB);
+            }
+
+            // 25. Multi-feature caption classifier (fixes Screenshot 2 body-paragraph misidentification) + CitationAuditWindow STA test
+            int clScore;
+            string clReason;
+            string shot2Body = "图 3-2 取三目标存档的三个时刻，横轴截取初报点所在的东部海域，色标保持不变。图中橙点表示各未发现目标的后验均值。它们不一定落在颜色最深的位置，因为均值同时受周围各格概率质量的影响。";
+            AssertEqual("Classifier Screenshot2 body -> body_ref", "body_ref",
+                WordService.ClassifyCaptionCandidate(shot2Body, "figure", false, true, false, true, false, false, out clScore, out clReason));
+            AssertEqual("Classifier real centered fig caption -> caption", "caption",
+                WordService.ClassifyCaptionCandidate("图 3-2 目标依次确认后未发现目标的合成概率图", "figure", true, false, true, false, false, false, out clScore, out clReason));
+            AssertEqual("Classifier real table caption -> caption", "caption",
+                WordService.ClassifyCaptionCandidate("表 1 实验结果对比", "table", true, false, false, false, false, true, out clScore, out clReason));
+            AssertEqual("Classifier table prose ref -> body_ref", "body_ref",
+                WordService.ClassifyCaptionCandidate("表 2-1 给出了不同参数下的对比结果。", "table", false, false, false, true, false, false, out clScore, out clReason));
+            AssertEqual("Classifier borderline orphan -> ambiguous", "ambiguous",
+                WordService.ClassifyCaptionCandidate("图 2 实验数据对比", "figure", false, false, false, false, false, false, out clScore, out clReason));
+
+            Exception audErr = null;
+            bool audOk = false;
+            System.Threading.Thread audSta = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    List<CitationAuditItem> aItems = new List<CitationAuditItem>();
+                    aItems.Add(new CitationAuditItem { Kind = "figure", DetectedRole = "target", ConfirmedRole = "target", IsSuspicious = true, SuspiciousReason = "未检测到相邻图片", RawText = "图 2", OriginalNumber = "2", ConfirmedNumber = "2", ContextPreview = "图 2 实验数据对比", LabelStart = 10, LabelEnd = 13 });
+                    aItems.Add(new CitationAuditItem { Kind = "figure", DetectedRole = "citation", ConfirmedRole = "citation", RawText = "图 3-2", OriginalNumber = "3-2", ConfirmedNumber = "3-2", ContextPreview = shot2Body, TargetPreview = "图 3-2 目标依次确认后未发现目标的合成概率图", CanConvert = true, TargetRangeStart = 200 });
+                    CitationAuditWindow aw = new CitationAuditWindow(aItems, null, null, null, null);
+                    audOk = (aw != null && aw.Width >= 700);
+                    aw.Close();
+                }
+                catch (Exception ex) { audErr = ex; }
+            });
+            audSta.SetApartmentState(System.Threading.ApartmentState.STA);
+            audSta.Start();
+            audSta.Join();
+            if (audErr != null) throw audErr;
+            AssertTrue("CitationAuditWindow STA instantiation succeeds", audOk);
+
+            // 26. Word non-breaking hyphen (\x1E) & Unicode dashes + InferAuditSelectionMeta + 7-arg CitationAuditWindow
+            AssertEqual("NormalizeObjectNumberKey 表 6\\x1E5", "6-5", WordService.NormalizeObjectNumberKey("表 6\u001E5"));
+            AssertEqual("NormalizeObjectNumberKey (4\\u20111)", "4-1", WordService.NormalizeObjectNumberKey("(4\u20111)"));
+            AssertEqual("NormalizeObjectNumberKey 图 3\\u20102", "3-2", WordService.NormalizeObjectNumberKey("图 3\u20102"));
+            AssertEqual("NormalizeObjectNumberKey 表 2\\u20124", "2-4", WordService.NormalizeObjectNumberKey("表 2\u20124"));
+            AssertTrue("TryParseMainSubNumber 表 6\\x1E5", WordService.TryParseMainSubNumber("表 6\u001E5", out pm, out ps) && pm == 6 && ps == 5);
+            AssertTrue("TryParseMainSubNumber (4\\u20111)", WordService.TryParseMainSubNumber("(4\u20111)", out pm, out ps) && pm == 4 && ps == 1);
+
+            string mKind, mNum, mEqPre;
+            List<int> mBib;
+            bool mRange;
+            WordService.InferAuditSelectionMeta("表 6\u001E5", "figure", out mKind, out mNum, out mEqPre, out mBib, out mRange);
+            AssertTrue("InferMeta 表 6\\x1E5", mKind == "table" && mNum == "6-5");
+            WordService.InferAuditSelectionMeta("图 3-2", "table", out mKind, out mNum, out mEqPre, out mBib, out mRange);
+            AssertTrue("InferMeta 图 3-2", mKind == "figure" && mNum == "3-2");
+            WordService.InferAuditSelectionMeta("式(4-1)", "figure", out mKind, out mNum, out mEqPre, out mBib, out mRange);
+            AssertTrue("InferMeta 式(4-1)", mKind == "equation" && mNum == "4-1" && mEqPre == "式");
+            WordService.InferAuditSelectionMeta("(1-2)", "figure", out mKind, out mNum, out mEqPre, out mBib, out mRange);
+            AssertTrue("InferMeta (1-2)", mKind == "equation" && mNum == "1-2" && mEqPre == "");
+            WordService.InferAuditSelectionMeta("[1-3]", "figure", out mKind, out mNum, out mEqPre, out mBib, out mRange);
+            AssertTrue("InferMeta [1-3]", mKind == "bib" && mRange && mBib.Count == 2);
+            WordService.InferAuditSelectionMeta("S1", "table", out mKind, out mNum, out mEqPre, out mBib, out mRange);
+            AssertTrue("InferMeta custom S1 keeps defaultKind", mKind == "table" && mNum == "S1");
+
+            Exception aud7Err = null;
+            bool aud7Ok = false;
+            System.Threading.Thread aud7Sta = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    List<CitationAuditItem> items7 = new List<CitationAuditItem>();
+                    items7.Add(new CitationAuditItem { Kind = "table", DetectedRole = "target", ConfirmedRole = "target", IsUserConfirmed = false, RawText = "表 6-5", OriginalNumber = "6-5", ConfirmedNumber = "6-5", LabelStart = 5, LabelEnd = 10 });
+                    items7.Add(new CitationAuditItem { Kind = "table", DetectedRole = "citation", ConfirmedRole = "citation", IsUserConfirmed = true, IsManual = true, RawText = "附表 Alpha", OriginalNumber = "6-5", ConfirmedNumber = "6-5", RangeStart = 30, RangeEnd = 38, LabelStart = 30, LabelEnd = 38 });
+                    CitationAuditWindow aw7 = new CitationAuditWindow(items7, null, null, null, null,
+                        delegate(string role) { return new CitationAuditItem { IsManual = true, ConfirmedRole = role }; },
+                        delegate(CitationAuditItem it) { });
+                    aud7Ok = (aw7 != null && aw7.Width >= 800 && items7[1].CanConvert);
+                    aw7.Close();
+                }
+                catch (Exception ex) { aud7Err = ex; }
+            });
+            aud7Sta.SetApartmentState(System.Threading.ApartmentState.STA);
+            aud7Sta.Start();
+            aud7Sta.Join();
+            if (aud7Err != null) throw aud7Err;
+            AssertTrue("CitationAuditWindow 7-arg live match & STA ok", aud7Ok);
+
+            // 27. UserSettings persistence (Beta auto citation audit defaults OFF) + FindMatchingAuditItem + fast MainPanel lazy-tab STA check
+            string settingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WordCraft", "settings.json");
+            bool hadSettings = File.Exists(settingsFile);
+            byte[] settingsBackup = hadSettings ? File.ReadAllBytes(settingsFile) : null;
+            try
+            {
+                if (File.Exists(settingsFile)) File.Delete(settingsFile);
+                UserSettings defSt = TemplateParser.LoadUserSettings();
+                AssertTrue("UserSettings default AutoCitationAuditEnabled == false", !defSt.AutoCitationAuditEnabled);
+                defSt.AutoCitationAuditEnabled = true;
+                TemplateParser.SaveUserSettings(defSt);
+                UserSettings reloaded = TemplateParser.LoadUserSettings();
+                AssertTrue("UserSettings round-trip true", reloaded.AutoCitationAuditEnabled);
+            }
+            finally
+            {
+                if (hadSettings) File.WriteAllBytes(settingsFile, settingsBackup);
+                else if (File.Exists(settingsFile)) File.Delete(settingsFile);
+            }
+
+            List<CitationAuditItem> matchList = new List<CitationAuditItem>();
+            CitationAuditItem mTgt = new CitationAuditItem { Kind = "table", DetectedRole = "target", ConfirmedRole = "target", RangeStart = 100, RangeEnd = 105, ParaStart = 100, ParaEnd = 125, RawText = "表 6-5" };
+            CitationAuditItem mCite = new CitationAuditItem { Kind = "table", DetectedRole = "citation", ConfirmedRole = "citation", RangeStart = 200, RangeEnd = 205, ParaStart = 195, ParaEnd = 240, RawText = "表 6-5" };
+            CitationAuditItem mDone = new CitationAuditItem { Kind = "figure", DetectedRole = "target", ConfirmedRole = "target", RangeStart = 300, RangeEnd = 303, ParaStart = 300, ParaEnd = 320, IsApplied = true };
+            matchList.Add(mTgt);
+            matchList.Add(mCite);
+            matchList.Add(mDone);
+
+            AssertTrue("FindMatchingAuditItem exact caret on target", CitationAuditWindow.FindMatchingAuditItem(matchList, 102, 102) == mTgt);
+            AssertTrue("FindMatchingAuditItem exact caret on citation", CitationAuditWindow.FindMatchingAuditItem(matchList, 200, 205) == mCite);
+            AssertTrue("FindMatchingAuditItem same-para fallback target", CitationAuditWindow.FindMatchingAuditItem(matchList, 118, 118) == mTgt);
+            AssertTrue("FindMatchingAuditItem same-para fallback citation", CitationAuditWindow.FindMatchingAuditItem(matchList, 230, 230) == mCite);
+            AssertTrue("FindMatchingAuditItem skips applied", CitationAuditWindow.FindMatchingAuditItem(matchList, 301, 301) == null);
+            AssertTrue("FindMatchingAuditItem outside returns null", CitationAuditWindow.FindMatchingAuditItem(matchList, 50, 50) == null);
+
+            Exception aud8Err = null;
+            bool aud8Ok = false;
+            bool mainLazyOk = false;
+            long mainMs = 0;
+            System.Threading.Thread aud8Sta = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    CitationAuditWindow aw8 = new CitationAuditWindow(matchList, null, null, null, null, null, null, delegate() { return new int[] { 102, 102 }; });
+                    aud8Ok = (aw8 != null && aw8.Width >= 900);
+                    aw8.Close();
+
+                    System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+                    MainPanel mp = new MainPanel(new WordService(null));
+                    sw.Stop();
+                    mainMs = sw.ElapsedMilliseconds;
+                    mainLazyOk = (mp != null);
+                }
+                catch (Exception ex) { aud8Err = ex; }
+            });
+            aud8Sta.SetApartmentState(System.Threading.ApartmentState.STA);
+            aud8Sta.Start();
+            aud8Sta.Join();
+            if (aud8Err != null) throw aud8Err;
+            AssertTrue("CitationAuditWindow 8-arg STA ok", aud8Ok);
+            AssertTrue("MainPanel lazy-tab instantiation ok (" + mainMs + "ms)", mainLazyOk);
+
             Console.WriteLine("ALL TESTS PASSED");
             return 0;
         }

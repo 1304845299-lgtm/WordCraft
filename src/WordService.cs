@@ -61,6 +61,9 @@ namespace WordCraft
         private const int WdOMathDisplay = 0;
         private const int WdOMathInline = 1;
         private const int WdPreferredWidthPercent = 2;
+        private const int WdPreferredWidthPoints = 3;
+        private const int WdAutoFitFixed = 0;
+        private const int WdAdjustNone = 0;
 
         public WordService(object application)
         {
@@ -747,6 +750,29 @@ namespace WordCraft
             });
         }
 
+        private static void ResizeShapeProportionally(dynamic shape, float targetW)
+        {
+            if (targetW < 10f) targetW = 10f;
+            float oldW = 0f;
+            float oldH = 0f;
+            try { oldW = Convert.ToSingle(shape.Width); } catch { }
+            try { oldH = Convert.ToSingle(shape.Height); } catch { }
+
+            if (oldW > 0.5f && oldH > 0.5f)
+            {
+                float targetH = oldH * (targetW / oldW);
+                try { shape.LockAspectRatio = 0; } catch { }
+                shape.Width = targetW;
+                shape.Height = targetH;
+                try { shape.LockAspectRatio = -1; } catch { }
+            }
+            else
+            {
+                try { shape.LockAspectRatio = -1; } catch { }
+                shape.Width = targetW;
+            }
+        }
+
         public void ApplySelectedImageWidthCm(double widthCm, bool centerAndClearIndent)
         {
             ExecuteUndoable("调整图片尺寸", false, delegate(dynamic doc)
@@ -762,8 +788,7 @@ namespace WordCraft
                         for (int i = 1; i <= (int)sel.InlineShapes.Count; i++)
                         {
                             dynamic shape = sel.InlineShapes[i];
-                            shape.LockAspectRatio = -1; // msoTrue
-                            shape.Width = targetW;
+                            ResizeShapeProportionally(shape, targetW);
                             if (centerAndClearIndent)
                             {
                                 dynamic pf = shape.Range.ParagraphFormat;
@@ -787,8 +812,7 @@ namespace WordCraft
                             for (int i = 1; i <= (int)sel.ShapeRange.Count; i++)
                             {
                                 dynamic shape = sel.ShapeRange[i];
-                                shape.LockAspectRatio = -1;
-                                shape.Width = targetW;
+                                ResizeShapeProportionally(shape, targetW);
                                 resized = true;
                             }
                         }
@@ -806,8 +830,7 @@ namespace WordCraft
                             for (int i = 1; i <= (int)pShapes.Count; i++)
                             {
                                 dynamic shape = pShapes[i];
-                                shape.LockAspectRatio = -1;
-                                shape.Width = targetW;
+                                ResizeShapeProportionally(shape, targetW);
                                 if (centerAndClearIndent)
                                 {
                                     dynamic pf = shape.Range.ParagraphFormat;
@@ -1472,12 +1495,12 @@ namespace WordCraft
                     continue;
                 }
                 if (t.Length > 100) continue;
-                if (t[0] == '图' && Regex.IsMatch(t, @"^图\s*\d+"))
+                if (t[0] == '图' && Regex.IsMatch(t, FigLeadPattern))
                 {
                     candidates.Add(new KeyValuePair<int, string>(101, t));
                     continue;
                 }
-                if (t[0] == '表' && Regex.IsMatch(t, @"^表\s*\d+"))
+                if (t[0] == '表' && Regex.IsMatch(t, TblLeadPattern))
                 {
                     candidates.Add(new KeyValuePair<int, string>(102, t));
                     continue;
@@ -1551,8 +1574,8 @@ namespace WordCraft
 
                 string targetText = (Convert.ToString(targetRange.Text) ?? "").Replace("\r", "").Trim();
                 int targetLvl = GetHeadingLevelFromParagraph(targetPara, targetText);
-                bool targetIsFig = Regex.IsMatch(targetText, @"^图\s*\d+");
-                bool targetIsTbl = Regex.IsMatch(targetText, @"^表\s*\d+");
+                bool targetIsFig = Regex.IsMatch(targetText, FigLeadPattern);
+                bool targetIsTbl = Regex.IsMatch(targetText, TblLeadPattern);
                 int targetStart = Convert.ToInt32(targetRange.Start);
 
                 foreach (dynamic p in doc.Paragraphs)
@@ -1570,8 +1593,8 @@ namespace WordCraft
                         string t = rawText.Replace("\r", "").Trim();
                         if (t.Length == 0) continue;
                         bool match = false;
-                        if (targetIsFig && t[0] == '图' && Regex.IsMatch(t, @"^图\s*\d+")) match = true;
-                        else if (targetIsTbl && t[0] == '表' && Regex.IsMatch(t, @"^表\s*\d+")) match = true;
+                        if (targetIsFig && t[0] == '图' && Regex.IsMatch(t, FigLeadPattern)) match = true;
+                        else if (targetIsTbl && t[0] == '表' && Regex.IsMatch(t, TblLeadPattern)) match = true;
                         else if (targetLvl > 0 && GetHeadingLevelFromParagraph(p, t) == targetLvl) match = true;
                         else if (Convert.ToInt32(r.Start) == targetStart) match = true;
 
@@ -2130,7 +2153,7 @@ namespace WordCraft
             if (!string.IsNullOrEmpty(caption))
             {
                 int nextNum = CountExistingCaptions(doc, "表") + 1;
-                string capText = Regex.IsMatch(caption.Trim(), @"^表\s*\d+") ? caption.Trim() : string.Format("表 {0} {1}", nextNum, caption.Trim());
+                string capText = Regex.IsMatch(caption.Trim(), TblLeadPattern) ? caption.Trim() : string.Format("表 {0} {1}", nextNum, caption.Trim());
                 int capStart = Convert.ToInt32(sel.Start);
                 dynamic capRange = doc.Range(capStart, capStart);
                 capRange.Text = capText;
@@ -2712,8 +2735,7 @@ namespace WordCraft
                 sel.Collapse(WdCollapseEnd);
                 sel.TypeParagraph();
                 dynamic shape = sel.InlineShapes.AddPicture(filePath, false, true, sel.Range);
-                shape.LockAspectRatio = -1;
-                shape.Width = (float)CmToPt(Math.Max(2.0, widthCm));
+                ResizeShapeProportionally(shape, (float)CmToPt(Math.Max(2.0, widthCm)));
                 dynamic pf = shape.Range.ParagraphFormat;
                 pf.CharacterUnitFirstLineIndent = 0f;
                 pf.FirstLineIndent = 0f;
@@ -2724,7 +2746,7 @@ namespace WordCraft
                 if (!string.IsNullOrEmpty(caption))
                 {
                     int nextNum = CountExistingCaptions(doc, "图") + 1;
-                    string capText = Regex.IsMatch(caption.Trim(), @"^图\s*\d+") ? caption.Trim() : string.Format("图 {0} {1}", nextNum, caption.Trim());
+                    string capText = Regex.IsMatch(caption.Trim(), FigLeadPattern) ? caption.Trim() : string.Format("图 {0} {1}", nextNum, caption.Trim());
                     sel.SetRange((int)shape.Range.End, (int)shape.Range.End);
                     sel.TypeParagraph();
                     dynamic cr = sel.Range;
@@ -2746,39 +2768,374 @@ namespace WordCraft
             });
         }
 
+        private static readonly Regex CaptionProseVerbRegex = new Regex(
+            @"^(?:所示|给出|展示|表示|表明|对比|显示|取|反映|说明|可见|统计|记录|绘制|列出|汇总|总结|比较|描述|揭示|体现|中|的|为|是|和|与|及|到|至|由|从|在|对|将|把|采用|使用|利用|分别)");
+
+        public static string ClassifyCaptionCandidate(
+            string text,
+            string kind,
+            bool hasAnchorExpectedSide,
+            bool hasAnchorOtherSide,
+            bool isCentered,
+            bool hasBodyFirstLineIndent,
+            bool isCaptionStyle,
+            bool isBold,
+            out int score,
+            out string reason)
+        {
+            score = 0;
+            List<string> reasons = new List<string>();
+            string t = (text ?? "").Trim();
+            if (t.Length == 0)
+            {
+                reason = "空行";
+                return "body_ref";
+            }
+
+            bool isFig = (kind == "figure");
+            string leadPattern = isFig ? FigLeadPattern : TblLeadPattern;
+            string rest = t;
+            Match m = Regex.Match(t, leadPattern);
+            if (m.Success)
+            {
+                rest = t.Substring(m.Length).Trim();
+            }
+
+            int periodCount = 0;
+            int commaCount = 0;
+            for (int i = 0; i < t.Length; i++)
+            {
+                char ch = t[i];
+                if (ch == '。' || ch == '！' || ch == '？' || ch == '；') periodCount++;
+                else if (ch == '.' && i + 1 < t.Length && t[i + 1] == ' ' && (i == 0 || !char.IsDigit(t[i - 1]))) periodCount++;
+                else if (ch == '，' || ch == ',') commaCount++;
+            }
+            char lastCh = t[t.Length - 1];
+            bool endsWithStop = (lastCh == '。' || lastCh == '！' || lastCh == '？' || lastCh == '；' || lastCh == ';');
+            bool hasProseVerb = rest.Length > 0 && CaptionProseVerbRegex.IsMatch(rest);
+
+            if (periodCount >= 2) { score -= 5; reasons.Add("含多句句号"); }
+            if (hasBodyFirstLineIndent) { score -= 4; reasons.Add("有正文首行缩进"); }
+            if (t.Length > 60) { score -= 3; reasons.Add("段落偏长"); }
+            if (endsWithStop) { score -= 2; reasons.Add("以句号结尾"); }
+            if (hasProseVerb) { score -= 3; reasons.Add("编号后紧跟正文引述词"); }
+
+            if (isCaptionStyle) { score += 5; }
+            if (hasAnchorExpectedSide) { score += 4; }
+            else if (hasAnchorOtherSide)
+            {
+                if (!hasBodyFirstLineIndent && periodCount == 0 && t.Length <= 40)
+                {
+                    score += 1;
+                }
+                else
+                {
+                    reasons.Add(isFig ? "图片在下方而非上方" : "表格在上方而非下方");
+                }
+            }
+            else
+            {
+                reasons.Add(isFig ? "未检测到相邻图片" : "未检测到相邻表格");
+            }
+            if (isCentered) { score += 3; }
+            if (isBold) { score += 1; }
+            if (periodCount == 0 && commaCount == 0 && t.Length <= 35) { score += 2; }
+
+            if (score >= 3)
+            {
+                reason = "";
+                return "caption";
+            }
+            if (score <= -2)
+            {
+                reason = reasons.Count > 0 ? string.Join("，", reasons.ToArray()) : "疑似正文开头引用";
+                return "body_ref";
+            }
+            reason = reasons.Count > 0 ? string.Join("，", reasons.ToArray()) : "特征不足，请确认是题注还是正文引用";
+            return "ambiguous";
+        }
+
+        private bool ParaHasImage(dynamic paraRange)
+        {
+            try
+            {
+                if (Convert.ToInt32(paraRange.InlineShapes.Count) > 0) return true;
+            }
+            catch { }
+            try
+            {
+                if (Convert.ToInt32(paraRange.ShapeRange.Count) > 0) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        private void CheckNeighborAnchors(dynamic doc, int pStart, int pEnd, string kind, out bool hasExpectedSide, out bool hasOtherSide)
+        {
+            hasExpectedSide = false;
+            hasOtherSide = false;
+            bool isFig = (kind == "figure");
+            int docEnd = Convert.ToInt32(doc.Content.End);
+
+            // Look immediately ABOVE (skipping empty spacer lines only; stop at any non-empty text paragraph)
+            int cursor = pStart;
+            for (int step = 0; step < 3 && cursor > 0; step++)
+            {
+                try
+                {
+                    dynamic pr = doc.Range(cursor - 1, cursor - 1).Paragraphs[1].Range;
+                    int ps = Convert.ToInt32(pr.Start);
+                    if (isFig)
+                    {
+                        if (ParaHasImage(pr)) { hasExpectedSide = true; break; }
+                    }
+                    else
+                    {
+                        if (IsRangeInTableFast(pr))
+                        {
+                            dynamic tbl = pr.Tables[1];
+                            if (!IsEquationLayoutTable(tbl) && !IsCoverInfoTable(tbl)) { hasOtherSide = true; break; }
+                        }
+                    }
+                    string txt = (Convert.ToString(pr.Text) ?? "").Replace("\r", "").Replace("\a", "").Replace("\u0001", "").Trim();
+                    if (txt.Length > 0) break;
+                    if (ps >= cursor) break;
+                    cursor = ps;
+                }
+                catch { break; }
+            }
+
+            // Look immediately BELOW (skipping empty spacer lines only; stop at any non-empty text paragraph)
+            cursor = pEnd;
+            for (int step = 0; step < 3 && cursor < docEnd; step++)
+            {
+                try
+                {
+                    dynamic pr = doc.Range(cursor, cursor).Paragraphs[1].Range;
+                    int pe = Convert.ToInt32(pr.End);
+                    if (isFig)
+                    {
+                        if (ParaHasImage(pr)) { hasOtherSide = true; break; }
+                    }
+                    else
+                    {
+                        if (IsRangeInTableFast(pr))
+                        {
+                            dynamic tbl = pr.Tables[1];
+                            if (!IsEquationLayoutTable(tbl) && !IsCoverInfoTable(tbl)) { hasExpectedSide = true; break; }
+                        }
+                    }
+                    string txt = (Convert.ToString(pr.Text) ?? "").Replace("\r", "").Replace("\a", "").Replace("\u0001", "").Trim();
+                    if (txt.Length > 0) break;
+                    if (pe <= cursor) break;
+                    cursor = pe;
+                }
+                catch { break; }
+            }
+        }
+
+        private List<DocumentObjectItem> ScanClassifiedCaptionsInternal(
+            dynamic doc,
+            string kindFilter,
+            out List<CitationAuditItem> ambiguousOut)
+        {
+            List<DocumentObjectItem> confirmed = new List<DocumentObjectItem>();
+            ambiguousOut = new List<CitationAuditItem>();
+
+            bool wantFig = (kindFilter == "all" || kindFilter == "figure");
+            bool wantTbl = (kindFilter == "all" || kindFilter == "table");
+
+            // Collect confirmed _WCRef_Fig_/Tbl_ & ignored _WCIgnoreCap_ bookmark spans + Field spans
+            List<int[]> confirmedFigSpans = new List<int[]>();
+            List<int[]> confirmedTblSpans = new List<int[]>();
+            List<int[]> ignoredSpans = new List<int[]>();
+            bool prevShowHidden = false;
+            bool changedShowHidden = false;
+            try
+            {
+                prevShowHidden = (bool)doc.Bookmarks.ShowHidden;
+                if (!prevShowHidden) { doc.Bookmarks.ShowHidden = true; changedShowHidden = true; }
+                foreach (dynamic bm in doc.Bookmarks)
+                {
+                    try
+                    {
+                        string bn = Convert.ToString(bm.Name) ?? "";
+                        dynamic br = bm.Range;
+                        int[] sp = new int[] { Convert.ToInt32(br.Start), Convert.ToInt32(br.End) };
+                        if (bn.StartsWith("_WCRef_Fig_")) confirmedFigSpans.Add(sp);
+                        else if (bn.StartsWith("_WCRef_Tbl_")) confirmedTblSpans.Add(sp);
+                        else if (bn.StartsWith("_WCIgnoreCap_")) ignoredSpans.Add(sp);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (changedShowHidden) { try { doc.Bookmarks.ShowHidden = prevShowHidden; } catch { } }
+            }
+
+            List<int[]> fieldSpans = new List<int[]>();
+            try
+            {
+                int fc = Math.Min((int)doc.Fields.Count, 2000);
+                for (int i = 1; i <= fc; i++)
+                {
+                    try
+                    {
+                        dynamic f = doc.Fields[i];
+                        int cs = Math.Max(0, Convert.ToInt32(f.Code.Start) - 1);
+                        int re = Convert.ToInt32(f.Result.End);
+                        if (re < cs) re = cs;
+                        fieldSpans.Add(new int[] { cs, re });
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            int totalNonEmpty;
+            List<string> lines = ExtractCleanNonTableLines(doc, out totalNonEmpty);
+            List<KeyValuePair<int, string>> candidates = new List<KeyValuePair<int, string>>();
+            for (int i = 0; i < lines.Count && candidates.Count < 500; i++)
+            {
+                string t = lines[i];
+                if (t.Length == 0 || t.Length > 100) continue;
+                if (wantFig && t[0] == '图' && Regex.IsMatch(t, FigLeadPattern))
+                {
+                    candidates.Add(new KeyValuePair<int, string>(101, t));
+                }
+                else if (wantTbl && t[0] == '表' && Regex.IsMatch(t, TblLeadPattern))
+                {
+                    candidates.Add(new KeyValuePair<int, string>(102, t));
+                }
+            }
+            if (candidates.Count == 0) return confirmed;
+
+            List<FoundParagraphInfo> found = LocateCandidateLinesFast(doc, candidates);
+            found.Sort(delegate(FoundParagraphInfo a, FoundParagraphInfo b) { return a.RangeStart.CompareTo(b.RangeStart); });
+
+            for (int i = 0; i < found.Count; i++)
+            {
+                FoundParagraphInfo f = found[i];
+                bool isFig = (f.Level == 101);
+                string kind = isFig ? "figure" : "table";
+                string pattern = isFig ? FigLeadPattern : TblLeadPattern;
+                Match m = Regex.Match(f.Text, pattern);
+                if (!m.Success) continue;
+
+                int lblStart = f.RangeStart + m.Groups[1].Index;
+                int lblEnd = lblStart + m.Groups[1].Length;
+                string lbl = Regex.Replace(m.Groups[1].Value.Trim(), @"\s+", " ");
+                string numCore = NormalizeObjectNumberKey(m.Groups[2].Value);
+
+                // Skip user-ignored non-captions or paragraphs starting with an active REF field
+                if (IsPosInSpans(lblStart, ignoredSpans) || IsPosInSpans(lblStart, fieldSpans)) continue;
+
+                // User-confirmed bookmark override ALWAYS wins
+                bool isBookmarked = IsPosInSpans(lblStart, isFig ? confirmedFigSpans : confirmedTblSpans);
+                string cls = "caption";
+                string reason = "";
+
+                if (!isBookmarked)
+                {
+                    dynamic pr = f.Range;
+                    int pStart = Convert.ToInt32(pr.Start);
+                    int pEnd = Convert.ToInt32(pr.End);
+                    bool hasExpected = false;
+                    bool hasOther = false;
+                    CheckNeighborAnchors(doc, pStart, pEnd, kind, out hasExpected, out hasOther);
+
+                    bool isCentered = false;
+                    bool hasBodyIndent = false;
+                    bool isCapStyle = false;
+                    bool isBold = false;
+                    try
+                    {
+                        dynamic pf = pr.ParagraphFormat;
+                        isCentered = (Convert.ToInt32(pf.Alignment) == WdAlignCenter);
+                        double fli = 0.0;
+                        double cuFli = 0.0;
+                        try { fli = Convert.ToDouble(pf.FirstLineIndent); } catch { }
+                        try { cuFli = Convert.ToDouble(pf.CharacterUnitFirstLineIndent); } catch { }
+                        hasBodyIndent = (fli >= 10.0 || cuFli >= 0.8);
+                    }
+                    catch { }
+                    try
+                    {
+                        string sn = Convert.ToString(pr.Style.NameLocal) ?? "";
+                        if (sn.IndexOf("题注") >= 0 || sn.IndexOf("Caption") >= 0) isCapStyle = true;
+                    }
+                    catch { }
+                    try
+                    {
+                        int bVal = Convert.ToInt32(pr.Font.Bold);
+                        isBold = (bVal == -1);
+                    }
+                    catch { }
+
+                    int score;
+                    cls = ClassifyCaptionCandidate(f.Text, kind, hasExpected, hasOther, isCentered, hasBodyIndent, isCapStyle, isBold, out score, out reason);
+                }
+
+                if (cls == "caption")
+                {
+                    DocumentObjectItem obj = new DocumentObjectItem();
+                    obj.Kind = kind;
+                    obj.Label = lbl;
+                    obj.FullText = f.Text;
+                    obj.ParagraphIndex = confirmed.Count + 1;
+                    obj.RangeStart = f.RangeStart;
+                    obj.LabelStart = lblStart;
+                    obj.LabelEnd = lblEnd;
+                    confirmed.Add(obj);
+                }
+                else if (cls == "ambiguous")
+                {
+                    CitationAuditItem amb = new CitationAuditItem();
+                    amb.Kind = kind;
+                    amb.DetectedRole = "target";
+                    amb.ConfirmedRole = "target";
+                    amb.IsSuspicious = true;
+                    amb.SuspiciousReason = reason;
+                    amb.RawText = lbl;
+                    amb.OriginalNumber = numCore;
+                    amb.ConfirmedNumber = numCore;
+                    amb.FullParagraphText = f.Text;
+                    amb.ContextPreview = f.Text.Length > 72 ? f.Text.Substring(0, 72) + "…" : f.Text;
+                    amb.RangeStart = lblStart;
+                    amb.RangeEnd = lblEnd;
+                    amb.LabelStart = lblStart;
+                    amb.LabelEnd = lblEnd;
+                    amb.CanConvert = true;
+                    ambiguousOut.Add(amb);
+                }
+                // "body_ref" is intentionally excluded from captions so ScanFakeCitations flags its leading reference!
+            }
+            return confirmed;
+        }
+
         public int AlignAllCaptions(string kind, int alignment, bool track)
         {
             int count = 0;
             bool isFigure = (kind == "figure");
             string label = isFigure ? "统一图名对齐" : "统一表题对齐";
-            string pattern = isFigure ? @"^(图\s*\d+)(?!\d)" : @"^(表\s*\d+)(?!\d)";
-            char leadChar = isFigure ? '图' : '表';
 
             ExecuteUndoable(label, track, true, delegate(dynamic doc)
             {
-                int totalNonEmpty;
-                List<string> lines = ExtractCleanNonTableLines(doc, out totalNonEmpty);
-                List<KeyValuePair<int, string>> candidates = new List<KeyValuePair<int, string>>();
-                for (int i = 0; i < lines.Count && candidates.Count < 500; i++)
-                {
-                    string t = lines[i];
-                    if (t.Length > 100 || t[0] != leadChar) continue;
-                    if (Regex.IsMatch(t, pattern))
-                    {
-                        candidates.Add(new KeyValuePair<int, string>(isFigure ? 101 : 102, t));
-                    }
-                }
-
-                List<FoundParagraphInfo> found = LocateCandidateLinesFast(doc, candidates);
-                for (int i = 0; i < found.Count; i++)
+                List<CitationAuditItem> amb;
+                List<DocumentObjectItem> caps = ScanClassifiedCaptionsInternal(doc, kind, out amb);
+                for (int i = 0; i < caps.Count; i++)
                 {
                     try
                     {
-                        dynamic pf = found[i].Range.ParagraphFormat;
-                        pf.LeftIndent = 0f;
-                        pf.FirstLineIndent = 0f;
+                        dynamic pf = GetParagraphAtRangeStart(doc, caps[i].RangeStart).Range.ParagraphFormat;
                         pf.CharacterUnitLeftIndent = 0f;
+                        pf.CharacterUnitRightIndent = 0f;
                         pf.CharacterUnitFirstLineIndent = 0f;
+                        pf.LeftIndent = 0f;
+                        pf.RightIndent = 0f;
+                        pf.FirstLineIndent = 0f;
                         pf.Alignment = alignment;
                         count++;
                     }
@@ -2797,8 +3154,7 @@ namespace WordCraft
                 {
                     try
                     {
-                        shape.LockAspectRatio = -1;
-                        shape.Width = (float)CmToPt(Math.Max(2.0, widthCm));
+                        ResizeShapeProportionally(shape, (float)CmToPt(Math.Max(2.0, widthCm)));
                         dynamic pf = shape.Range.ParagraphFormat;
                         pf.CharacterUnitFirstLineIndent = 0f;
                         pf.FirstLineIndent = 0f;
@@ -2817,37 +3173,8 @@ namespace WordCraft
             if (!HasActiveDocument()) return items;
             dynamic doc = _app.ActiveDocument;
 
-            int totalNonEmpty;
-            List<string> lines = ExtractCleanNonTableLines(doc, out totalNonEmpty);
-            List<KeyValuePair<int, string>> candidates = new List<KeyValuePair<int, string>>();
-            for (int i = 0; i < lines.Count && candidates.Count < 500; i++)
-            {
-                string t = lines[i];
-                if (t.Length > 100) continue;
-                if (t[0] == '图' && Regex.IsMatch(t, @"^(图\s*\d+)(?!\d)"))
-                {
-                    candidates.Add(new KeyValuePair<int, string>(101, t));
-                }
-                else if (t[0] == '表' && Regex.IsMatch(t, @"^(表\s*\d+)(?!\d)"))
-                {
-                    candidates.Add(new KeyValuePair<int, string>(102, t));
-                }
-            }
-
-            List<FoundParagraphInfo> found = LocateCandidateLinesFast(doc, candidates);
-            for (int i = 0; i < found.Count; i++)
-            {
-                FoundParagraphInfo f = found[i];
-                Match m = Regex.Match(f.Text, f.Level == 101 ? @"^(图\s*\d+)(?!\d)" : @"^(表\s*\d+)(?!\d)");
-                if (!m.Success) continue;
-                DocumentObjectItem obj = new DocumentObjectItem();
-                obj.Kind = f.Level == 101 ? "figure" : "table";
-                obj.Label = Regex.Replace(m.Groups[1].Value, @"\s+", " ");
-                obj.FullText = f.Text;
-                obj.ParagraphIndex = i + 1;
-                obj.RangeStart = f.RangeStart;
-                items.Add(obj);
-            }
+            List<CitationAuditItem> ambIgnored;
+            items.AddRange(ScanClassifiedCaptionsInternal(doc, "all", out ambIgnored));
 
             // Also detect captionless tables (skipping 1x3 equation layout tables) so users can add a caption & cross-ref in 1 click
             try
@@ -2867,7 +3194,7 @@ namespace WordCraft
                             {
                                 dynamic prevPara = doc.Range(tblStart - 1, tblStart - 1).Paragraphs[1].Range;
                                 string pt = (Convert.ToString(prevPara.Text) ?? "").Replace("\r", "").Replace("\a", "").Trim();
-                                if (Regex.IsMatch(pt, @"^表\s*\d+(?!\d)")) hasCaption = true;
+                                if (Regex.IsMatch(pt, TblLeadPattern)) hasCaption = true;
                             }
                             catch { }
                         }
@@ -2901,15 +3228,11 @@ namespace WordCraft
             return items;
         }
 
-        public string AddCaptionAndCrossRefForTable(int tableRangeStart, int captionAlign, bool track)
+        public string AddCaptionAboveTable(int tableRangeStart, int captionAlign, bool normalizeTableCenter, bool track)
         {
             string createdLabel = "";
-            ExecuteUndoable("补加表题并插入引用", track, delegate(dynamic doc)
+            ExecuteUndoable("在表格上方补加表题", track, delegate(dynamic doc)
             {
-                dynamic sel = _app.Selection;
-                int origStart = Convert.ToInt32(sel.Start);
-                int origEnd = Convert.ToInt32(sel.End);
-
                 dynamic targetTbl = null;
                 int bestDist = int.MaxValue;
                 int tblCount = Math.Min((int)doc.Tables.Count, 200);
@@ -2934,167 +3257,363 @@ namespace WordCraft
                     throw new InvalidOperationException("未找到目标表格，请先重新扫描表格。");
                 }
 
-                int tblStart = Convert.ToInt32(targetTbl.Range.Start);
+                int origTblStart = Convert.ToInt32(targetTbl.Range.Start);
                 int nextNum = CountExistingCaptions(doc, "表") + 1;
                 createdLabel = "表 " + nextNum;
-                string capText = createdLabel + " 数据表";
+                string placeholder = "数据表";
+                string capText = createdLabel + " " + placeholder;
 
-                dynamic insR = doc.Range(tblStart, tblStart);
-                insR.Text = capText + "\r";
-                int insertedLen = capText.Length + 1;
+                // Use Selection.SplitTable() so Word always inserts a REAL paragraph OUTSIDE and ABOVE the table,
+                // never inside Cell(1,1) (even when the table starts at position 0 or cursor was inside the table).
+                dynamic sel = _app.Selection;
+                sel.SetRange(origTblStart, origTblStart);
+                sel.SplitTable();
 
-                dynamic capR = doc.Range(tblStart, tblStart + capText.Length);
+                int newTblStart = Convert.ToInt32(targetTbl.Range.Start);
+                int capStart;
+                if (newTblStart > origTblStart)
+                {
+                    capStart = newTblStart - 1;
+                }
+                else
+                {
+                    capStart = origTblStart;
+                    doc.Range(capStart, capStart).Text = "\r";
+                }
+
+                dynamic capIns = doc.Range(capStart, capStart);
+                capIns.Text = capText;
+
+                dynamic capR = doc.Range(capStart, capStart + capText.Length);
                 capR.Font.NameFarEast = "黑体";
                 capR.Font.NameAscii = "Times New Roman";
                 capR.Font.NameOther = "Times New Roman";
                 capR.Font.Size = 10.5f;
                 capR.Font.Bold = -1;
+                capR.ParagraphFormat.CharacterUnitLeftIndent = 0f;
+                capR.ParagraphFormat.CharacterUnitRightIndent = 0f;
+                capR.ParagraphFormat.CharacterUnitFirstLineIndent = 0f;
                 capR.ParagraphFormat.LeftIndent = 0f;
                 capR.ParagraphFormat.RightIndent = 0f;
                 capR.ParagraphFormat.FirstLineIndent = 0f;
-                capR.ParagraphFormat.CharacterUnitLeftIndent = 0f;
-                capR.ParagraphFormat.CharacterUnitFirstLineIndent = 0f;
                 capR.ParagraphFormat.Alignment = captionAlign;
                 capR.ParagraphFormat.SpaceBefore = 6f;
                 capR.ParagraphFormat.SpaceAfter = 3f;
+                try { capR.ParagraphFormat.KeepWithNext = -1; } catch { }
 
-                int lblEnd = tblStart + createdLabel.Length;
-                string bmName = ResolveCaptionBookmarkName(doc, "Tbl", nextNum.ToString(), tblStart, lblEnd);
-                EnsureBookmarkOnRange(doc, bmName, doc.Range(tblStart, lblEnd));
-
-                // Shift user's original cursor position if it was at or after the inserted caption
-                if (origStart >= tblStart) origStart += insertedLen;
-                if (origEnd >= tblStart) origEnd += insertedLen;
-
-                int docEnd = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
-                origStart = Math.Max(0, Math.Min(origStart, docEnd));
-                origEnd = Math.Max(origStart, Math.Min(origEnd, docEnd));
-                if (origEnd > origStart)
+                if (normalizeTableCenter)
                 {
-                    string selTxt = Convert.ToString(doc.Range(origStart, origEnd).Text) ?? "";
-                    if (selTxt.EndsWith("\r")) origEnd = Math.Max(origStart, origEnd - 1);
-                    if (origEnd > origStart) doc.Range(origStart, origEnd).Delete();
+                    try { targetTbl.Rows.Alignment = WdAlignCenter; } catch { }
                 }
 
-                InsertRefFieldAtRange(doc, doc.Range(origStart, origStart), bmName, false);
+                int lblEnd = capStart + createdLabel.Length;
+                string bmName = ResolveCaptionBookmarkName(doc, "Tbl", nextNum.ToString(), capStart, lblEnd);
+                EnsureBookmarkOnRange(doc, bmName, doc.Range(capStart, lblEnd));
+
+                // Highlight placeholder text so user can immediately type the real table title
+                try
+                {
+                    int phStart = capStart + createdLabel.Length + 1;
+                    int phEnd = capStart + capText.Length;
+                    sel.SetRange(phStart, phEnd);
+                }
+                catch { }
             });
             return createdLabel;
         }
 
+        public static bool TryParseMainSubNumber(string label, out int mainNum, out int subNum)
+        {
+            mainNum = 0;
+            subNum = 0;
+            if (string.IsNullOrEmpty(label)) return false;
+            string s = label.Trim();
+            if (s.StartsWith("图") || s.StartsWith("表")) s = s.Substring(1).Trim();
+            while (s.Length >= 2 &&
+                ((s[0] == '(' && s[s.Length - 1] == ')') ||
+                 (s[0] == '（' && s[s.Length - 1] == '）') ||
+                 (s[0] == '[' && s[s.Length - 1] == ']')))
+            {
+                s = s.Substring(1, s.Length - 2).Trim();
+            }
+            Match m = Regex.Match(s, @"^(\d+)\s*[-\u001E\u001F\u00AD\u2010\u2011\u2012–—－−]\s*(\d+)$");
+            if (!m.Success) return false;
+            if (!int.TryParse(m.Groups[1].Value, out mainNum) || mainNum < 1) return false;
+            if (!int.TryParse(m.Groups[2].Value, out subNum) || subNum < 1) return false;
+            return true;
+        }
+
+        public static bool[] InferChildFlagsFromLabels(List<string> labels)
+        {
+            if (labels == null || labels.Count == 0) return new bool[0];
+            bool[] flags = new bool[labels.Count];
+            flags[0] = false;
+            int prevMain;
+            int prevSub;
+            bool prevOk = TryParseMainSubNumber(labels[0], out prevMain, out prevSub);
+            for (int i = 1; i < labels.Count; i++)
+            {
+                int curMain;
+                int curSub;
+                bool curOk = TryParseMainSubNumber(labels[i], out curMain, out curSub);
+                if (prevOk && curOk && curMain == prevMain)
+                {
+                    flags[i] = true;
+                }
+                else
+                {
+                    flags[i] = false;
+                }
+                prevMain = curMain;
+                prevSub = curSub;
+                prevOk = curOk;
+            }
+            return flags;
+        }
+
+        public static List<string> ComputeHierarchicalNumbers(bool[] isChildOfPrev)
+        {
+            List<string> result = new List<string>();
+            if (isChildOfPrev == null || isChildOfPrev.Length == 0) return result;
+            int n = isChildOfPrev.Length;
+            int[] groupId = new int[n];
+            int[] subIdx = new int[n];
+            Dictionary<int, int> groupCount = new Dictionary<int, int>();
+
+            int curGroup = 1;
+            int curSub = 1;
+            groupId[0] = curGroup;
+            subIdx[0] = curSub;
+            groupCount[curGroup] = 1;
+
+            for (int i = 1; i < n; i++)
+            {
+                if (isChildOfPrev[i])
+                {
+                    curSub++;
+                }
+                else
+                {
+                    curGroup++;
+                    curSub = 1;
+                }
+                groupId[i] = curGroup;
+                subIdx[i] = curSub;
+                if (groupCount.ContainsKey(curGroup)) groupCount[curGroup]++;
+                else groupCount[curGroup] = 1;
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                int g = groupId[i];
+                if (groupCount[g] > 1)
+                {
+                    result.Add(g + "-" + subIdx[i]);
+                }
+                else
+                {
+                    result.Add(g.ToString());
+                }
+            }
+            return result;
+        }
+
         public int RenumberAllCaptions(string kind, bool track)
+        {
+            return RenumberAllCaptions(kind, true, track);
+        }
+
+        public int RenumberAllCaptions(string kind, bool normalizeFormat, bool track)
+        {
+            int count = 0;
+            bool isFig = (kind == "figure");
+            string undoLabel = isFig ? "重排全文图编号" : "重排全文表编号";
+            ExecuteUndoable(undoLabel, track, true, delegate(dynamic doc)
+            {
+                count = RenumberCaptionsInternal(doc, kind, -1, null, normalizeFormat);
+            });
+            return count;
+        }
+
+        public int SetCaptionSubordinate(string kind, int itemIndex, bool makeChild, bool track)
+        {
+            return SetCaptionSubordinate(kind, itemIndex, makeChild, true, track);
+        }
+
+        public int SetCaptionSubordinate(string kind, int itemIndex, bool makeChild, bool normalizeFormat, bool track)
+        {
+            int count = 0;
+            string undoLabel = makeChild ? "设为子项编号" : "升为主项编号";
+            ExecuteUndoable(undoLabel, track, true, delegate(dynamic doc)
+            {
+                count = RenumberCaptionsInternal(doc, kind, itemIndex, makeChild, normalizeFormat);
+            });
+            return count;
+        }
+
+        private int RenumberCaptionsInternal(dynamic doc, string kind, int toggleIndex, bool? makeChild, bool normalizeFormat)
         {
             int count = 0;
             bool isFig = (kind == "figure");
             string leadChar = isFig ? "图" : "表";
             string bmPrefix = isFig ? "Fig" : "Tbl";
-            string leadPattern = isFig ? @"^(图\s*\d+)(?!\d)" : @"^(表\s*\d+)(?!\d)";
-            string undoLabel = isFig ? "重排全文图编号" : "重排全文表编号";
+            string leadPattern = isFig ? FigLeadPattern : TblLeadPattern;
 
-            ExecuteUndoable(undoLabel, track, true, delegate(dynamic doc)
+            List<CitationAuditItem> ambIgnored;
+            List<DocumentObjectItem> found = ScanClassifiedCaptionsInternal(doc, kind, out ambIgnored);
+            if (found.Count == 0) return 0;
+
+            int[] lblStarts = new int[found.Count];
+            int[] lblEnds = new int[found.Count];
+            bool[] valid = new bool[found.Count];
+            List<string> labels = new List<string>();
+            List<int> validToFound = new List<int>();
+            for (int i = 0; i < found.Count; i++)
             {
-                int totalNonEmpty;
-                List<string> lines = ExtractCleanNonTableLines(doc, out totalNonEmpty);
-                List<KeyValuePair<int, string>> candidates = new List<KeyValuePair<int, string>>();
-                for (int i = 0; i < lines.Count && candidates.Count < 500; i++)
+                if (found[i].LabelStart >= 0 && found[i].LabelEnd > found[i].LabelStart)
                 {
-                    string t = lines[i];
-                    if (t.Length == 0 || t.Length > 100 || t[0] != leadChar[0]) continue;
-                    if (Regex.IsMatch(t, leadPattern))
-                    {
-                        candidates.Add(new KeyValuePair<int, string>(isFig ? 101 : 102, t));
-                    }
+                    lblStarts[i] = found[i].LabelStart;
+                    lblEnds[i] = found[i].LabelEnd;
+                    valid[i] = true;
+                    labels.Add(found[i].Label ?? "");
+                    validToFound.Add(i);
                 }
-                if (candidates.Count == 0) return;
+            }
+            if (labels.Count == 0) return 0;
 
-                List<FoundParagraphInfo> found = LocateCandidateLinesFast(doc, candidates);
-                if (found.Count == 0) return;
+            bool[] isChild = InferChildFlagsFromLabels(labels);
+            if (toggleIndex >= 1 && toggleIndex < isChild.Length && makeChild.HasValue)
+            {
+                isChild[toggleIndex] = makeChild.Value;
+            }
+            List<string> newNums = ComputeHierarchicalNumbers(isChild);
 
-                found.Sort(delegate(FoundParagraphInfo a, FoundParagraphInfo b)
+            // Preserve existing _WCRef_Fig_* / _WCRef_Tbl_* bookmarks BEFORE mutating text
+            string[] preservedNames = new string[found.Count];
+            string namePrefix = "_WCRef_" + bmPrefix + "_";
+            bool prevShowHidden = false;
+            bool changedShowHidden = false;
+            try
+            {
+                prevShowHidden = (bool)doc.Bookmarks.ShowHidden;
+                if (!prevShowHidden)
                 {
-                    return a.RangeStart.CompareTo(b.RangeStart);
-                });
-
-                int[] lblStarts = new int[found.Count];
-                int[] lblEnds = new int[found.Count];
-                bool[] valid = new bool[found.Count];
-                for (int i = 0; i < found.Count; i++)
-                {
-                    Match m = Regex.Match(found[i].Text, leadPattern);
-                    if (m.Success)
-                    {
-                        lblStarts[i] = found[i].RangeStart + m.Groups[1].Index;
-                        lblEnds[i] = lblStarts[i] + m.Groups[1].Length;
-                        valid[i] = true;
-                    }
+                    doc.Bookmarks.ShowHidden = true;
+                    changedShowHidden = true;
                 }
-
-                // Preserve existing _WCRef_Fig_* / _WCRef_Tbl_* bookmarks BEFORE mutating text
-                string[] preservedNames = new string[found.Count];
-                string namePrefix = "_WCRef_" + bmPrefix + "_";
-                bool prevShowHidden = false;
-                bool changedShowHidden = false;
-                try
+                Dictionary<string, string> bmBySpan = new Dictionary<string, string>();
+                foreach (dynamic bm in doc.Bookmarks)
                 {
-                    prevShowHidden = (bool)doc.Bookmarks.ShowHidden;
-                    if (!prevShowHidden)
-                    {
-                        doc.Bookmarks.ShowHidden = true;
-                        changedShowHidden = true;
-                    }
-                    Dictionary<string, string> bmBySpan = new Dictionary<string, string>();
-                    foreach (dynamic bm in doc.Bookmarks)
-                    {
-                        try
-                        {
-                            string bn = Convert.ToString(bm.Name) ?? "";
-                            if (!bn.StartsWith(namePrefix)) continue;
-                            dynamic br = bm.Range;
-                            string spanKey = Convert.ToInt32(br.Start) + ":" + Convert.ToInt32(br.End);
-                            if (!bmBySpan.ContainsKey(spanKey)) bmBySpan[spanKey] = bn;
-                        }
-                        catch { }
-                    }
-                    for (int i = 0; i < found.Count; i++)
-                    {
-                        if (!valid[i]) continue;
-                        string spanKey = lblStarts[i] + ":" + lblEnds[i];
-                        string existingName;
-                        if (bmBySpan.TryGetValue(spanKey, out existingName))
-                        {
-                            preservedNames[i] = existingName;
-                        }
-                    }
-                }
-                catch { }
-                finally
-                {
-                    if (changedShowHidden)
-                    {
-                        try { doc.Bookmarks.ShowHidden = prevShowHidden; } catch { }
-                    }
-                }
-
-                // Mutate in reverse document order so earlier offsets stay valid
-                for (int i = found.Count - 1; i >= 0; i--)
-                {
-                    if (!valid[i]) continue;
-                    int newNum = i + 1;
-                    string newPrefix = leadChar + " " + newNum;
                     try
                     {
-                        doc.Range(lblStarts[i], lblEnds[i]).Text = newPrefix;
-                        int newEnd = lblStarts[i] + newPrefix.Length;
-                        string bmName = !string.IsNullOrEmpty(preservedNames[i])
-                            ? preservedNames[i]
-                            : MakeSafeBookmarkName(bmPrefix, newNum.ToString());
-                        EnsureBookmarkOnRange(doc, bmName, doc.Range(lblStarts[i], newEnd));
-                        count++;
+                        string bn = Convert.ToString(bm.Name) ?? "";
+                        if (!bn.StartsWith(namePrefix)) continue;
+                        dynamic br = bm.Range;
+                        string spanKey = Convert.ToInt32(br.Start) + ":" + Convert.ToInt32(br.End);
+                        if (!bmBySpan.ContainsKey(spanKey)) bmBySpan[spanKey] = bn;
                     }
                     catch { }
                 }
+                for (int i = 0; i < found.Count; i++)
+                {
+                    if (!valid[i]) continue;
+                    string spanKey = lblStarts[i] + ":" + lblEnds[i];
+                    string existingName;
+                    if (bmBySpan.TryGetValue(spanKey, out existingName))
+                    {
+                        preservedNames[i] = existingName;
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (changedShowHidden)
+                {
+                    try { doc.Bookmarks.ShowHidden = prevShowHidden; } catch { }
+                }
+            }
 
-                UpdateRefFieldsInternal(doc);
-            });
+            // Mutate in reverse document order so earlier offsets stay valid
+            for (int v = validToFound.Count - 1; v >= 0; v--)
+            {
+                int i = validToFound[v];
+                string newNum = newNums[v];
+                string newPrefix = leadChar + " " + newNum;
+                try
+                {
+                    doc.Range(lblStarts[i], lblEnds[i]).Text = newPrefix;
+                    int newEnd = lblStarts[i] + newPrefix.Length;
+                    string bmName = !string.IsNullOrEmpty(preservedNames[i])
+                        ? preservedNames[i]
+                        : MakeSafeBookmarkName(bmPrefix, newNum);
+                    EnsureBookmarkOnRange(doc, bmName, doc.Range(lblStarts[i], newEnd));
+
+                    if (normalizeFormat)
+                    {
+                        try
+                        {
+                            dynamic capParaRange = doc.Range(lblStarts[i], lblStarts[i]).Paragraphs[1].Range;
+                            dynamic cpf = capParaRange.ParagraphFormat;
+                            cpf.CharacterUnitLeftIndent = 0f;
+                            cpf.CharacterUnitRightIndent = 0f;
+                            cpf.CharacterUnitFirstLineIndent = 0f;
+                            cpf.LeftIndent = 0f;
+                            cpf.RightIndent = 0f;
+                            cpf.FirstLineIndent = 0f;
+                            cpf.Alignment = WdAlignCenter;
+                            capParaRange.Font.NameFarEast = isFig ? "宋体" : "黑体";
+                            capParaRange.Font.NameAscii = "Times New Roman";
+                            capParaRange.Font.NameOther = "Times New Roman";
+                            capParaRange.Font.Size = 10.5f;
+                            capParaRange.Font.Bold = -1;
+
+                            if (isFig)
+                            {
+                                cpf.SpaceBefore = 2f;
+                                cpf.SpaceAfter = 6f;
+                                int cpStart = Convert.ToInt32(capParaRange.Start);
+                                if (cpStart > 0)
+                                {
+                                    dynamic prevParaRange = doc.Range(cpStart - 1, cpStart - 1).Paragraphs[1].Range;
+                                    if (Convert.ToInt32(prevParaRange.InlineShapes.Count) > 0)
+                                    {
+                                        dynamic ppf = prevParaRange.ParagraphFormat;
+                                        ppf.CharacterUnitLeftIndent = 0f;
+                                        ppf.CharacterUnitRightIndent = 0f;
+                                        ppf.CharacterUnitFirstLineIndent = 0f;
+                                        ppf.LeftIndent = 0f;
+                                        ppf.RightIndent = 0f;
+                                        ppf.FirstLineIndent = 0f;
+                                        ppf.Alignment = WdAlignCenter;
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                cpf.SpaceBefore = 6f;
+                                cpf.SpaceAfter = 3f;
+                                try { cpf.KeepWithNext = -1; } catch { }
+                                int cpEnd = Convert.ToInt32(capParaRange.End);
+                                int curDocEnd = Convert.ToInt32(doc.Content.End);
+                                if (cpEnd < curDocEnd)
+                                {
+                                    dynamic nextR = doc.Range(cpEnd, cpEnd);
+                                    if (IsRangeInTableFast(nextR))
+                                    {
+                                        try { nextR.Tables[1].Rows.Alignment = WdAlignCenter; } catch { }
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                    count++;
+                }
+                catch { }
+            }
+
+            UpdateRefFieldsInternal(doc);
             return count;
         }
 
@@ -3138,7 +3657,9 @@ namespace WordCraft
 
         private static string MakeSafeBookmarkName(string prefix, string rawKey)
         {
-            string cleanKey = Regex.Replace(rawKey ?? "", @"[^A-Za-z0-9_]", "");
+            string normalized = (rawKey ?? "").Replace('–', '-').Replace('—', '-').Replace('－', '-').Replace('−', '-');
+            normalized = Regex.Replace(normalized, @"[\s\-.]+", "_");
+            string cleanKey = Regex.Replace(normalized, @"[^A-Za-z0-9_]", "");
             if (cleanKey.Length == 0) cleanKey = "0";
             string name = "_WCRef_" + prefix + "_" + cleanKey;
             if (name.Length > 38) name = name.Substring(0, 38);
@@ -3154,12 +3675,13 @@ namespace WordCraft
         {
             try
             {
-                Match m = Regex.Match(capText, @"^(?:图|表)\s*(\d+)");
+                string pat = prefix == "Tbl" ? TblLeadPattern : FigLeadPattern;
+                Match m = Regex.Match(capText, pat);
                 if (!m.Success) return;
-                int lblStart = capStart + m.Index;
-                int lblEnd = lblStart + m.Length;
-                string digits = m.Groups[1].Value;
-                string bmName = ResolveCaptionBookmarkName(doc, prefix, digits, lblStart, lblEnd);
+                int lblStart = capStart + m.Groups[1].Index;
+                int lblEnd = lblStart + m.Groups[1].Length;
+                string numKey = NormalizeObjectNumberKey(m.Groups[2].Value);
+                string bmName = ResolveCaptionBookmarkName(doc, prefix, numKey, lblStart, lblEnd);
                 EnsureBookmarkOnRange(doc, bmName, doc.Range(lblStart, lblEnd));
             }
             catch { }
@@ -3276,15 +3798,15 @@ namespace WordCraft
                 int insEnd = Convert.ToInt32(_app.Selection.End);
                 bool isFig = (kind == "figure");
                 string prefix = isFig ? "Fig" : "Tbl";
-                string leadPattern = isFig ? @"^\s*(图\s*(\d+))" : @"^\s*(表\s*(\d+))";
+                string leadPattern = isFig ? FigLeadPattern : TblLeadPattern;
 
                 dynamic targetPara = GetParagraphAtRangeStart(doc, targetRangeStart);
                 dynamic targetRange = targetPara.Range;
                 string paraRaw = Convert.ToString(targetRange.Text) ?? "";
                 Match m = Regex.Match(paraRaw, leadPattern);
 
-                string expectedDigits = Regex.Replace(label ?? "", @"[^\d]", "");
-                bool matched = m.Success && (expectedDigits.Length == 0 || m.Groups[2].Value == expectedDigits);
+                string expectedKey = NormalizeObjectNumberKey(label ?? "");
+                bool matched = m.Success && (expectedKey.Length == 0 || NormalizeObjectNumberKey(m.Groups[2].Value) == expectedKey);
                 if (!matched && !string.IsNullOrEmpty(fullText))
                 {
                     List<KeyValuePair<int, string>> cands = new List<KeyValuePair<int, string>>();
@@ -3307,8 +3829,8 @@ namespace WordCraft
                 int pStart = Convert.ToInt32(targetRange.Start);
                 int lblStart = pStart + m.Groups[1].Index;
                 int lblEnd = lblStart + m.Groups[1].Length;
-                string digits = m.Groups[2].Value;
-                string bmName = ResolveCaptionBookmarkName(doc, prefix, digits, lblStart, lblEnd);
+                string numKey = NormalizeObjectNumberKey(m.Groups[2].Value);
+                string bmName = ResolveCaptionBookmarkName(doc, prefix, numKey, lblStart, lblEnd);
                 EnsureBookmarkOnRange(doc, bmName, doc.Range(lblStart, lblEnd));
 
                 int docEnd = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
@@ -3337,8 +3859,173 @@ namespace WordCraft
             return false;
         }
 
-        private static readonly Regex EqNumberRegex = new Regex(@"([（(]\s*(\d+(?:[.\-]\d+)*)\s*[）)])");
-        private static readonly Regex EqNumberExactRegex = new Regex(@"^\s*([（(]\s*(\d+(?:[.\-]\d+)*)\s*[）)])\s*$");
+        // Unified complex numbering grammar for figures, tables & equations
+        // Supports: 4-1, 4.1, 4–1, 4－1, Word non-breaking hyphen \x1E / \u2011, 2.3.1, A-1, A.2, S1, 4-1a, 4-1(a), 4-1（a）
+        private const string ComplexNumCore = @"(?:[A-Za-z]\s*[-\u001E\u001F\u00AD\u2010\u2011\u2012–—－−.]?\s*)?\d{1,3}(?:\s*[-\u001E\u001F\u00AD\u2010\u2011\u2012–—－−.]\s*\d{1,3}){0,3}(?:\s*[（(][a-zA-Z][）)]|[a-z](?![a-zA-Z]))?";
+        private const string FigLeadPattern = @"^\s*(图\s*(" + ComplexNumCore + @"))(?!\d)";
+        private const string TblLeadPattern = @"^\s*(表\s*(" + ComplexNumCore + @"))(?!\d)";
+        private const string FigRefPattern = @"^(图\s*(" + ComplexNumCore + @"))(?!\d)";
+        private const string TblRefPattern = @"^(表\s*(" + ComplexNumCore + @"))(?!\d)";
+
+        public static string NormalizeObjectNumberKey(string rawNum)
+        {
+            if (string.IsNullOrEmpty(rawNum)) return "";
+            string s = rawNum.Trim();
+            s = s.Replace('\u001E', '-').Replace('\u001F', '-').Replace('\u00AD', '-');
+            s = s.Replace('\u2010', '-').Replace('\u2011', '-').Replace('\u2012', '-');
+            s = s.Replace('–', '-').Replace('—', '-').Replace('－', '-').Replace('−', '-');
+            s = s.Replace('（', '(').Replace('）', ')');
+            s = Regex.Replace(s, @"\s+", "");
+            while (s.Length >= 2 && ((s[0] == '(' && s[s.Length - 1] == ')') || (s[0] == '[' && s[s.Length - 1] == ']')))
+            {
+                s = s.Substring(1, s.Length - 2);
+            }
+            if (s.Length > 1 && (s[0] == '图' || s[0] == '表')) s = s.Substring(1);
+            return s.ToUpperInvariant();
+        }
+
+        public static string StripSubSuffixFromKey(string normKey, out string suffixRaw)
+        {
+            suffixRaw = "";
+            if (string.IsNullOrEmpty(normKey)) return "";
+            Match mParen = Regex.Match(normKey, @"^(.+?)(\([A-Z]\))$");
+            if (mParen.Success && mParen.Groups[1].Value.Length > 0)
+            {
+                suffixRaw = mParen.Groups[2].Value;
+                return mParen.Groups[1].Value;
+            }
+            Match mLetter = Regex.Match(normKey, @"^(.*\d)([A-Z])$");
+            if (mLetter.Success && mLetter.Groups[1].Value.Length > 0)
+            {
+                suffixRaw = mLetter.Groups[2].Value;
+                return mLetter.Groups[1].Value;
+            }
+            return "";
+        }
+
+        public static bool TryResolveTargetObject<T>(string rawNum, Dictionary<string, T> map, out T matchedObj, out string matchedKey, out bool matchedViaSubBase)
+        {
+            matchedObj = default(T);
+            matchedKey = "";
+            matchedViaSubBase = false;
+            if (map == null || map.Count == 0 || string.IsNullOrEmpty(rawNum)) return false;
+
+            string norm = NormalizeObjectNumberKey(rawNum);
+            if (norm.Length == 0) return false;
+
+            // Tier 1: Exact normalized match
+            if (map.TryGetValue(norm, out matchedObj))
+            {
+                matchedKey = norm;
+                return true;
+            }
+
+            // Tier 2: Subfigure / sub-equation suffix fallback (e.g. "4-1(a)" -> "4-1")
+            string subSuffix;
+            string baseKey = StripSubSuffixFromKey(norm, out subSuffix);
+            if (baseKey.Length > 0 && map.TryGetValue(baseKey, out matchedObj))
+            {
+                matchedKey = baseKey;
+                matchedViaSubBase = true;
+                return true;
+            }
+
+            // Tier 3: Separator-tolerant fallback ('-' <-> '.')
+            string altDash = norm.Replace('.', '-');
+            string altDot = norm.Replace('-', '.');
+            if (altDash != norm && map.TryGetValue(altDash, out matchedObj))
+            {
+                matchedKey = altDash;
+                return true;
+            }
+            if (altDot != norm && map.TryGetValue(altDot, out matchedObj))
+            {
+                matchedKey = altDot;
+                return true;
+            }
+            if (baseKey.Length > 0)
+            {
+                string bDash = baseKey.Replace('.', '-');
+                string bDot = baseKey.Replace('-', '.');
+                if (bDash != baseKey && map.TryGetValue(bDash, out matchedObj))
+                {
+                    matchedKey = bDash;
+                    matchedViaSubBase = true;
+                    return true;
+                }
+                if (bDot != baseKey && map.TryGetValue(bDot, out matchedObj))
+                {
+                    matchedKey = bDot;
+                    matchedViaSubBase = true;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private const string EqFalsePrefixChars = "方模格形款样招套制";
+
+        public static bool ExtractEquationFakeRef(string textAtKeyword, bool hasGongPrefix, string prevChar, out string rawMatch, out string numText, out string eqPrefix)
+        {
+            rawMatch = "";
+            numText = "";
+            eqPrefix = "";
+            if (string.IsNullOrEmpty(textAtKeyword)) return false;
+
+            Match mEq = Regex.Match(textAtKeyword, @"^(Eq\.?)\s*[（(\[]\s*(" + ComplexNumCore + @")\s*[）)\]]", RegexOptions.IgnoreCase);
+            if (mEq.Success)
+            {
+                eqPrefix = mEq.Groups[1].Value;
+                numText = mEq.Groups[2].Value;
+                rawMatch = mEq.Value;
+                return true;
+            }
+
+            Match mFang = Regex.Match(textAtKeyword, @"^(方程)\s*[（(\[]\s*(" + ComplexNumCore + @")\s*[）)\]]");
+            if (mFang.Success)
+            {
+                eqPrefix = "方程";
+                numText = mFang.Groups[2].Value;
+                rawMatch = mFang.Value;
+                return true;
+            }
+
+            Match mFangBare = Regex.Match(textAtKeyword, @"^(方程)\s*(" + ComplexNumCore + @")(?!\d)");
+            if (mFangBare.Success)
+            {
+                eqPrefix = "方程";
+                numText = mFangBare.Groups[2].Value;
+                rawMatch = mFangBare.Value;
+                return true;
+            }
+
+            Match mShiParen = Regex.Match(textAtKeyword, @"^式\s*[（(\[]\s*(" + ComplexNumCore + @")\s*[）)\]]");
+            if (mShiParen.Success)
+            {
+                eqPrefix = hasGongPrefix ? "公式" : "式";
+                numText = mShiParen.Groups[1].Value;
+                rawMatch = (hasGongPrefix ? "公" : "") + mShiParen.Value;
+                return true;
+            }
+
+            if (!hasGongPrefix && !string.IsNullOrEmpty(prevChar) && EqFalsePrefixChars.IndexOf(prevChar[0]) >= 0)
+            {
+                return false;
+            }
+
+            Match mShiBare = Regex.Match(textAtKeyword, @"^式\s*(" + ComplexNumCore + @")(?!\d)");
+            if (mShiBare.Success)
+            {
+                eqPrefix = hasGongPrefix ? "公式" : "式";
+                numText = mShiBare.Groups[1].Value;
+                rawMatch = (hasGongPrefix ? "公" : "") + mShiBare.Value;
+                return true;
+            }
+            return false;
+        }
+
+        private static readonly Regex EqNumberRegex = new Regex(@"([（(\[]\s*(" + ComplexNumCore + @")\s*[）)\]])");
+        private static readonly Regex EqNumberExactRegex = new Regex(@"^\s*([（(\[]\s*(" + ComplexNumCore + @")\s*[）)\]])\s*$");
 
         private static string CleanMathPreview(string raw)
         {
@@ -3397,7 +4084,7 @@ namespace WordCraft
                     string pRaw = Convert.ToString(pr.Text) ?? "";
                     int searchFrom = Math.Max(0, Math.Min(pRaw.Length, omEnd - pStart));
                     string tail = pRaw.Substring(searchFrom);
-                    Match m = Regex.Match(tail, @"([（(]\s*(\d+(?:[.\-]\d+)*)\s*[）)])[\s\r\a]*$");
+                    Match m = Regex.Match(tail, @"([（(\[]\s*(" + ComplexNumCore + @")\s*[）)\]])[\s\r\a]*$");
                     if (m.Success)
                     {
                         label = m.Groups[1].Value;
@@ -3542,77 +4229,15 @@ namespace WordCraft
                     }
                     catch { }
 
-                    dynamic tbl = doc.Tables.Add(sel.Range, 1, 3);
-                    tbl.Borders.Enable = 0;
-                    tbl.AllowAutoFit = false;
-                    tbl.PreferredWidthType = WdPreferredWidthPercent;
-                    tbl.PreferredWidth = 100f;
-                    try
-                    {
-                        tbl.Columns[1].PreferredWidthType = WdPreferredWidthPercent;
-                        tbl.Columns[1].PreferredWidth = 15f;
-                        tbl.Columns[2].PreferredWidthType = WdPreferredWidthPercent;
-                        tbl.Columns[2].PreferredWidth = 70f;
-                        tbl.Columns[3].PreferredWidthType = WdPreferredWidthPercent;
-                        tbl.Columns[3].PreferredWidth = 15f;
-                    }
-                    catch { }
-
-                    dynamic tr = tbl.Range;
-                    tr.ParagraphFormat.LeftIndent = 0f;
-                    tr.ParagraphFormat.RightIndent = 0f;
-                    tr.ParagraphFormat.FirstLineIndent = 0f;
-                    tr.ParagraphFormat.CharacterUnitLeftIndent = 0f;
-                    tr.ParagraphFormat.CharacterUnitRightIndent = 0f;
-                    tr.ParagraphFormat.CharacterUnitFirstLineIndent = 0f;
-                    tr.ParagraphFormat.SpaceBefore = 3f;
-                    tr.ParagraphFormat.SpaceAfter = 3f;
-                    tr.ParagraphFormat.LineSpacingRule = WdLineSpaceSingle;
-                    try { tbl.Range.Cells.VerticalAlignment = WdCellAlignVerticalCenter; } catch { }
-
-                    // Cell (1, 3): right-aligned equation number + hidden bookmark
-                    dynamic c3 = tbl.Cell(1, 3);
-                    c3.VerticalAlignment = WdCellAlignVerticalCenter;
-                    c3.Range.ParagraphFormat.Alignment = WdAlignRight;
-                    dynamic rNum = c3.Range;
-                    rNum.Collapse(WdCollapseStart);
-                    int lblStart = Convert.ToInt32(rNum.Start);
-                    rNum.Text = assignedLabel;
-                    rNum.Font.NameAscii = "Times New Roman";
-                    rNum.Font.NameOther = "Times New Roman";
-                    rNum.Font.NameFarEast = "宋体";
-                    rNum.Font.Size = 10.5f;
-                    int lblEnd = lblStart + assignedLabel.Length;
-                    string bmName = ResolveCaptionBookmarkName(doc, "Eq", nextNum.ToString(), lblStart, lblEnd);
-                    EnsureBookmarkOnRange(doc, bmName, doc.Range(lblStart, lblEnd));
-
-                    // Cell (1, 2): centered native Word OMath
-                    dynamic c2 = tbl.Cell(1, 2);
-                    c2.VerticalAlignment = WdCellAlignVerticalCenter;
-                    c2.Range.ParagraphFormat.Alignment = WdAlignCenter;
-                    int c2Start = Convert.ToInt32(c2.Range.Start);
-
+                    int newOmStart;
+                    int newOmEnd;
+                    dynamic tbl = BuildNumberedEquationTable(doc, sel.Range, assignedLabel, linear, out newOmStart, out newOmEnd, true);
                     if (linear.Length == 0)
                     {
-                        sel.SetRange(c2Start, c2Start);
-                        dynamic added = sel.OMaths.Add(sel.Range);
-                        try { added.OMaths[1].Type = WdOMathDisplay; } catch { }
-                        try
-                        {
-                            dynamic omRange = added.OMaths[1].Range;
-                            sel.SetRange(Convert.ToInt32(omRange.Start), Convert.ToInt32(omRange.End));
-                        }
-                        catch { }
+                        try { sel.SetRange(newOmStart, newOmEnd); } catch { }
                     }
                     else
                     {
-                        dynamic rEq = doc.Range(c2Start, c2Start);
-                        rEq.Text = linear;
-                        dynamic added = doc.OMaths.Add(rEq);
-                        dynamic om = added.OMaths[1];
-                        try { om.Type = WdOMathDisplay; } catch { }
-                        om.BuildUp();
-
                         // Move cursor to clean paragraph right after the equation table
                         try
                         {
@@ -3741,7 +4366,7 @@ namespace WordCraft
                     throw new InvalidOperationException("该公式尚未编号，请先使用「插入居中编号公式」或为公式添加 (1) 编号后再插交叉引用。");
                 }
 
-                string safeKey = Regex.Replace(digits, @"[^\d]", "_");
+                string safeKey = NormalizeObjectNumberKey(digits);
                 string bmName = ResolveCaptionBookmarkName(doc, "Eq", safeKey, foundStart, foundEnd);
                 EnsureBookmarkOnRange(doc, bmName, doc.Range(foundStart, foundEnd));
 
@@ -3766,10 +4391,213 @@ namespace WordCraft
             });
         }
 
+        private dynamic BuildNumberedEquationTable(dynamic doc, dynamic insertRange, string labelText, string linear, out int omStart, out int omEnd, bool createBookmark)
+        {
+            omStart = 0;
+            omEnd = 0;
+            dynamic tbl = doc.Tables.Add(insertRange, 1, 3);
+            NormalizeEquationTableFormatting(doc, tbl);
+
+            // Cell (1, 3): right-aligned equation number + optional hidden bookmark
+            dynamic c3 = tbl.Cell(1, 3);
+            c3.VerticalAlignment = WdCellAlignVerticalCenter;
+            c3.Range.ParagraphFormat.Alignment = WdAlignRight;
+            dynamic rNum = c3.Range;
+            rNum.Collapse(WdCollapseStart);
+            int lblStart = Convert.ToInt32(rNum.Start);
+            rNum.Text = labelText;
+            rNum.Font.NameAscii = "Times New Roman";
+            rNum.Font.NameOther = "Times New Roman";
+            rNum.Font.NameFarEast = "宋体";
+            rNum.Font.Size = 10.5f;
+            if (createBookmark)
+            {
+                int lblEnd = lblStart + labelText.Length;
+                string key = NormalizeObjectNumberKey(labelText);
+                string bmName = ResolveCaptionBookmarkName(doc, "Eq", key, lblStart, lblEnd);
+                EnsureBookmarkOnRange(doc, bmName, doc.Range(lblStart, lblEnd));
+            }
+
+            // Cell (1, 2): centered native Word OMath
+            dynamic c2 = tbl.Cell(1, 2);
+            c2.VerticalAlignment = WdCellAlignVerticalCenter;
+            c2.Range.ParagraphFormat.Alignment = WdAlignCenter;
+            int c2Start = Convert.ToInt32(c2.Range.Start);
+
+            if (string.IsNullOrEmpty(linear))
+            {
+                dynamic sel = _app.Selection;
+                sel.SetRange(c2Start, c2Start);
+                dynamic added = sel.OMaths.Add(sel.Range);
+                try { added.OMaths[1].Type = WdOMathDisplay; } catch { }
+                try
+                {
+                    dynamic omRange = added.OMaths[1].Range;
+                    omStart = Convert.ToInt32(omRange.Start);
+                    omEnd = Convert.ToInt32(omRange.End);
+                }
+                catch { }
+            }
+            else
+            {
+                dynamic rEq = doc.Range(c2Start, c2Start);
+                rEq.Text = linear;
+                dynamic added = doc.OMaths.Add(rEq);
+                dynamic om = added.OMaths[1];
+                try { om.Type = WdOMathDisplay; } catch { }
+                om.BuildUp();
+                try
+                {
+                    omStart = Convert.ToInt32(om.Range.Start);
+                    omEnd = Convert.ToInt32(om.Range.End);
+                }
+                catch { }
+            }
+            return tbl;
+        }
+
+        private static string StripEqWhitespace(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace(" ", "").Replace("\t", "").Replace("\r", "").Replace("\n", "").Replace("\a", "").Replace("\u00A0", "").Replace("\u3000", "").Replace("\u200B", "");
+        }
+
+        private float GetDocPrintableWidthPt(dynamic doc)
+        {
+            try
+            {
+                double pw = Convert.ToDouble(doc.PageSetup.PageWidth);
+                double lm = Convert.ToDouble(doc.PageSetup.LeftMargin);
+                double rm = Convert.ToDouble(doc.PageSetup.RightMargin);
+                double usable = pw - lm - rm;
+                if (usable >= 240.0 && usable <= 900.0) return (float)usable;
+            }
+            catch { }
+            return 415.0f;
+        }
+
+        private void NormalizeEquationTableFormatting(dynamic doc, dynamic tbl)
+        {
+            float pageWpt = GetDocPrintableWidthPt(doc);
+            float wSide = Math.Max(66f, (float)Math.Round(pageWpt * 0.15f, 1));
+            float wMid = Math.Max(120f, (float)Math.Round(pageWpt - 2f * wSide, 1));
+
+            try { tbl.Borders.Enable = 0; } catch { }
+            try { tbl.AllowAutoFit = false; } catch { }
+            try { tbl.AutoFitBehavior(WdAutoFitFixed); } catch { }
+            try { tbl.Rows.Alignment = WdAlignCenter; } catch { }
+            try
+            {
+                tbl.PreferredWidthType = WdPreferredWidthPoints;
+                tbl.PreferredWidth = pageWpt;
+            }
+            catch { }
+            try
+            {
+                int colCount = Convert.ToInt32(tbl.Columns.Count);
+                if (colCount == 3)
+                {
+                    float[] widths = new float[] { wSide, wMid, wSide };
+                    for (int c = 1; c <= 3; c++)
+                    {
+                        try
+                        {
+                            tbl.Columns[c].PreferredWidthType = WdPreferredWidthPoints;
+                            tbl.Columns[c].PreferredWidth = widths[c - 1];
+                        }
+                        catch { }
+                        try { tbl.Columns[c].SetWidth(widths[c - 1], WdAdjustNone); } catch { }
+                        try
+                        {
+                            dynamic cell = tbl.Cell(1, c);
+                            cell.PreferredWidthType = WdPreferredWidthPoints;
+                            cell.PreferredWidth = widths[c - 1];
+                            if (c == 3)
+                            {
+                                try { cell.WordWrap = false; } catch { }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                dynamic tr = tbl.Range;
+                tr.ParagraphFormat.CharacterUnitLeftIndent = 0f;
+                tr.ParagraphFormat.CharacterUnitRightIndent = 0f;
+                tr.ParagraphFormat.CharacterUnitFirstLineIndent = 0f;
+                tr.ParagraphFormat.LeftIndent = 0f;
+                tr.ParagraphFormat.RightIndent = 0f;
+                tr.ParagraphFormat.FirstLineIndent = 0f;
+                tr.ParagraphFormat.SpaceBefore = 3f;
+                tr.ParagraphFormat.SpaceAfter = 3f;
+                tr.ParagraphFormat.LineSpacingRule = WdLineSpaceSingle;
+                tbl.Range.Cells.VerticalAlignment = WdCellAlignVerticalCenter;
+            }
+            catch { }
+            try
+            {
+                int colCount = Convert.ToInt32(tbl.Columns.Count);
+                if (colCount >= 3)
+                {
+                    dynamic c2 = tbl.Cell(1, 2);
+                    c2.VerticalAlignment = WdCellAlignVerticalCenter;
+                    c2.Range.ParagraphFormat.Alignment = WdAlignCenter;
+                }
+                dynamic c3 = tbl.Cell(1, colCount);
+                c3.VerticalAlignment = WdCellAlignVerticalCenter;
+                c3.Range.ParagraphFormat.Alignment = WdAlignRight;
+            }
+            catch { }
+        }
+
         public int RenumberAllEquations(bool track)
+        {
+            return RenumberAllEquations(true, track);
+        }
+
+        public int RenumberAllEquations(bool normalizeFormat, bool track)
         {
             int count = 0;
             ExecuteUndoable("重排全文公式编号", track, true, delegate(dynamic doc)
+            {
+                count = RenumberEquationsInternal(doc, -1, null, -1, normalizeFormat);
+            });
+            return count;
+        }
+
+        public int SetEquationSubordinate(int numberedIndex, bool makeChild, bool track)
+        {
+            return SetEquationSubordinate(numberedIndex, makeChild, true, track);
+        }
+
+        public int SetEquationSubordinate(int numberedIndex, bool makeChild, bool normalizeFormat, bool track)
+        {
+            int count = 0;
+            string undoLabel = makeChild ? "设为子公式编号" : "升为主公式编号";
+            ExecuteUndoable(undoLabel, track, true, delegate(dynamic doc)
+            {
+                count = RenumberEquationsInternal(doc, numberedIndex, makeChild, -1, normalizeFormat);
+            });
+            return count;
+        }
+
+        public string InsertSubEquationAfter(int parentNumberedIndex, string expression, bool track)
+        {
+            return InsertSubEquationAfter(parentNumberedIndex, expression, true, track);
+        }
+
+        public string InsertSubEquationAfter(int parentNumberedIndex, string expression, bool normalizeFormat, bool track)
+        {
+            string raw = (expression ?? "").Trim();
+            string linear = raw.Length > 0 ? ChineseTypography.LatexToWordMathLinear(raw) : "";
+            string assignedLabel = "";
+            int targetOmStart = -1;
+            int targetOmEnd = -1;
+
+            ExecuteUndoable("添加子公式", track, true, delegate(dynamic doc)
             {
                 List<DocumentObjectItem> all = ScanDocumentEquationsInternal(doc);
                 List<DocumentObjectItem> numbered = new List<DocumentObjectItem>();
@@ -3780,80 +4608,379 @@ namespace WordCraft
                         numbered.Add(all[i]);
                     }
                 }
-                if (numbered.Count == 0) return;
+                if (numbered.Count == 0 || parentNumberedIndex < 0 || parentNumberedIndex >= numbered.Count)
+                {
+                    throw new InvalidOperationException("未找到目标编号公式，请先刷新公式列表。");
+                }
 
-                // Sort ascending by document position so sequential numbers match reading order
                 numbered.Sort(delegate(DocumentObjectItem a, DocumentObjectItem b)
                 {
                     return a.LabelStart.CompareTo(b.LabelStart);
                 });
 
-                // Snapshot existing _WCRef_Eq_* bookmarks BEFORE mutating any label text
-                string[] preservedNames = new string[numbered.Count];
-                bool prevShowHidden = false;
-                bool changedShowHidden = false;
+                List<string> labels = new List<string>();
+                for (int i = 0; i < numbered.Count; i++) labels.Add(numbered[i].Label ?? "");
+                bool[] isChild = InferChildFlagsFromLabels(labels);
+
+                int groupEndIdx = parentNumberedIndex;
+                while (groupEndIdx + 1 < numbered.Count && isChild[groupEndIdx + 1])
+                {
+                    groupEndIdx++;
+                }
+
+                dynamic om = doc.OMaths[numbered[groupEndIdx].ParagraphIndex];
+                int tableInsertPos = 0;
+                if (IsRangeInTableFast(om.Range))
+                {
+                    dynamic curTbl = om.Range.Tables[1];
+                    int afterPos = Convert.ToInt32(curTbl.Range.End);
+                    int curDocEnd = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
+                    if (afterPos >= curDocEnd)
+                    {
+                        dynamic endR = doc.Range(curDocEnd, curDocEnd);
+                        endR.InsertParagraphAfter();
+                        afterPos = curDocEnd + 1;
+                    }
+                    dynamic spR = doc.Range(afterPos, afterPos);
+                    spR.Text = "\r\r";
+                    try
+                    {
+                        dynamic spacerPara = doc.Range(afterPos, afterPos + 1).Paragraphs[1];
+                        spacerPara.Format.SpaceBefore = 0f;
+                        spacerPara.Format.SpaceAfter = 0f;
+                        spacerPara.Format.LineSpacingRule = WdLineSpaceExactly;
+                        spacerPara.Format.LineSpacing = 2f;
+                        spacerPara.Range.Font.Size = 2f;
+                    }
+                    catch { }
+                    tableInsertPos = afterPos + 1;
+                }
+                else
+                {
+                    int afterPos = Convert.ToInt32(om.Range.Paragraphs[1].Range.End);
+                    int curDocEnd = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
+                    if (afterPos >= curDocEnd)
+                    {
+                        dynamic endR = doc.Range(curDocEnd, curDocEnd);
+                        endR.InsertParagraphAfter();
+                        afterPos = curDocEnd + 1;
+                    }
+                    dynamic spR = doc.Range(afterPos, afterPos);
+                    spR.Text = "\r";
+                    tableInsertPos = afterPos;
+                }
+
+                int newOmStart;
+                int newOmEnd;
+                BuildNumberedEquationTable(doc, doc.Range(tableInsertPos, tableInsertPos), "(999-999)", linear, out newOmStart, out newOmEnd, false);
+                targetOmStart = newOmStart;
+                targetOmEnd = newOmEnd;
+
+                RenumberEquationsInternal(doc, -1, null, -2, normalizeFormat); // -2 triggers auto-detect "(999-999)" as child of previous
+
+                // Re-read the assigned label of the newly inserted equation
+                List<DocumentObjectItem> afterAll = ScanDocumentEquationsInternal(doc);
+                List<DocumentObjectItem> afterNum = new List<DocumentObjectItem>();
+                for (int i = 0; i < afterAll.Count; i++)
+                {
+                    if (afterAll[i].LabelStart >= 0 && afterAll[i].LabelEnd > afterAll[i].LabelStart)
+                    {
+                        afterNum.Add(afterAll[i]);
+                    }
+                }
+                afterNum.Sort(delegate(DocumentObjectItem a, DocumentObjectItem b)
+                {
+                    return a.LabelStart.CompareTo(b.LabelStart);
+                });
+                int newIdx = groupEndIdx + 1;
+                if (newIdx >= 0 && newIdx < afterNum.Count)
+                {
+                    assignedLabel = afterNum[newIdx].Label ?? "";
+                    targetOmStart = afterNum[newIdx].RangeStart;
+                }
+            });
+
+            if (linear.Length == 0 && targetOmStart >= 0)
+            {
                 try
                 {
-                    prevShowHidden = (bool)doc.Bookmarks.ShowHidden;
-                    if (!prevShowHidden)
+                    if (targetOmEnd >= targetOmStart) _app.Selection.SetRange(targetOmStart, targetOmEnd);
+                    else _app.Selection.SetRange(targetOmStart, targetOmStart);
+                    _app.ActiveWindow.Activate();
+                }
+                catch { }
+            }
+            return assignedLabel;
+        }
+
+        private int RenumberEquationsInternal(dynamic doc, int toggleIndex, bool? makeChild, int forceChildAtIndex, bool normalizeFormat)
+        {
+            int count = 0;
+            List<DocumentObjectItem> all = ScanDocumentEquationsInternal(doc);
+            List<DocumentObjectItem> numbered = new List<DocumentObjectItem>();
+            for (int i = 0; i < all.Count; i++)
+            {
+                if (all[i].LabelStart >= 0 && all[i].LabelEnd > all[i].LabelStart)
+                {
+                    numbered.Add(all[i]);
+                }
+            }
+            if (numbered.Count == 0) return 0;
+
+            // Sort ascending by document position so sequential numbers match reading order
+            numbered.Sort(delegate(DocumentObjectItem a, DocumentObjectItem b)
+            {
+                return a.LabelStart.CompareTo(b.LabelStart);
+            });
+
+            List<string> labels = new List<string>();
+            int tempChildIdx = -1;
+            for (int i = 0; i < numbered.Count; i++)
+            {
+                string lbl = numbered[i].Label ?? "";
+                labels.Add(lbl);
+                if (forceChildAtIndex == -2 && lbl.Replace(" ", "") == "(999-999)")
+                {
+                    tempChildIdx = i;
+                }
+            }
+
+            bool[] isChild = InferChildFlagsFromLabels(labels);
+            if (toggleIndex >= 1 && toggleIndex < isChild.Length && makeChild.HasValue)
+            {
+                isChild[toggleIndex] = makeChild.Value;
+            }
+            if (forceChildAtIndex >= 1 && forceChildAtIndex < isChild.Length)
+            {
+                isChild[forceChildAtIndex] = true;
+            }
+            else if (tempChildIdx >= 1 && tempChildIdx < isChild.Length)
+            {
+                isChild[tempChildIdx] = true;
+            }
+
+            List<string> newNums = ComputeHierarchicalNumbers(isChild);
+
+            // Snapshot layout metadata (in-table vs standalone display paragraph vs inline) BEFORE mutating
+            bool[] inTable = new bool[numbered.Count];
+            bool[] isStandalonePara = new bool[numbered.Count];
+            int[] paraStarts = new int[numbered.Count];
+            int[] paraEnds = new int[numbered.Count];
+            for (int i = 0; i < numbered.Count; i++)
+            {
+                try
+                {
+                    dynamic omR = doc.Range(numbered[i].RangeStart, numbered[i].RangeStart);
+                    inTable[i] = IsRangeInTableFast(omR);
+                    if (!inTable[i])
                     {
-                        doc.Bookmarks.ShowHidden = true;
-                        changedShowHidden = true;
-                    }
-                    Dictionary<string, string> bmBySpan = new Dictionary<string, string>();
-                    foreach (dynamic bm in doc.Bookmarks)
-                    {
-                        try
+                        dynamic pr = omR.Paragraphs[1].Range;
+                        int ps = Convert.ToInt32(pr.Start);
+                        int pe = Convert.ToInt32(pr.End);
+                        paraStarts[i] = ps;
+                        paraEnds[i] = pe;
+                        dynamic fullOmR = doc.OMaths[numbered[i].ParagraphIndex].Range;
+                        int os = Convert.ToInt32(fullOmR.Start);
+                        int oe = Convert.ToInt32(fullOmR.End);
+                        int ls = numbered[i].LabelStart;
+                        int le = numbered[i].LabelEnd;
+                        if (os >= ps && oe >= os && ls >= oe && le <= pe)
                         {
-                            string bn = Convert.ToString(bm.Name) ?? "";
-                            if (!bn.StartsWith("_WCRef_Eq_")) continue;
-                            dynamic br = bm.Range;
-                            string spanKey = Convert.ToInt32(br.Start) + ":" + Convert.ToInt32(br.End);
-                            if (!bmBySpan.ContainsKey(spanKey)) bmBySpan[spanKey] = bn;
-                        }
-                        catch { }
-                    }
-                    for (int i = 0; i < numbered.Count; i++)
-                    {
-                        string spanKey = numbered[i].LabelStart + ":" + numbered[i].LabelEnd;
-                        string existingName;
-                        if (bmBySpan.TryGetValue(spanKey, out existingName))
-                        {
-                            preservedNames[i] = existingName;
+                            string before = StripEqWhitespace(Convert.ToString(doc.Range(ps, os).Text) ?? "");
+                            string mid = StripEqWhitespace(Convert.ToString(doc.Range(oe, ls).Text) ?? "");
+                            int tailEnd = Math.Max(le, pe - 1);
+                            string after = StripEqWhitespace(Convert.ToString(doc.Range(le, tailEnd).Text) ?? "");
+                            if (before.Length == 0 && mid.Length == 0 && after.Length == 0)
+                            {
+                                isStandalonePara[i] = true;
+                            }
                         }
                     }
                 }
                 catch { }
-                finally
-                {
-                    if (changedShowHidden)
-                    {
-                        try { doc.Bookmarks.ShowHidden = prevShowHidden; } catch { }
-                    }
-                }
+            }
 
-                // Mutate in reverse order so earlier character offsets remain valid
-                for (int i = numbered.Count - 1; i >= 0; i--)
+            // Snapshot existing _WCRef_Eq_* bookmarks BEFORE mutating any label text
+            string[] preservedNames = new string[numbered.Count];
+            bool prevShowHidden = false;
+            bool changedShowHidden = false;
+            try
+            {
+                prevShowHidden = (bool)doc.Bookmarks.ShowHidden;
+                if (!prevShowHidden)
                 {
-                    int newNum = i + 1;
-                    string newLabel = "(" + newNum + ")";
-                    DocumentObjectItem item = numbered[i];
+                    doc.Bookmarks.ShowHidden = true;
+                    changedShowHidden = true;
+                }
+                Dictionary<string, string> bmBySpan = new Dictionary<string, string>();
+                foreach (dynamic bm in doc.Bookmarks)
+                {
                     try
                     {
-                        dynamic lblRange = doc.Range(item.LabelStart, item.LabelEnd);
-                        lblRange.Text = newLabel;
-                        int newEnd = item.LabelStart + newLabel.Length;
-                        string bmName = !string.IsNullOrEmpty(preservedNames[i])
-                            ? preservedNames[i]
-                            : MakeSafeBookmarkName("Eq", newNum.ToString());
-                        EnsureBookmarkOnRange(doc, bmName, doc.Range(item.LabelStart, newEnd));
-                        count++;
+                        string bn = Convert.ToString(bm.Name) ?? "";
+                        if (!bn.StartsWith("_WCRef_Eq_")) continue;
+                        dynamic br = bm.Range;
+                        string spanKey = Convert.ToInt32(br.Start) + ":" + Convert.ToInt32(br.End);
+                        if (!bmBySpan.ContainsKey(spanKey)) bmBySpan[spanKey] = bn;
                     }
                     catch { }
                 }
+                for (int i = 0; i < numbered.Count; i++)
+                {
+                    string spanKey = numbered[i].LabelStart + ":" + numbered[i].LabelEnd;
+                    string existingName;
+                    if (bmBySpan.TryGetValue(spanKey, out existingName))
+                    {
+                        preservedNames[i] = existingName;
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (changedShowHidden)
+                {
+                    try { doc.Bookmarks.ShowHidden = prevShowHidden; } catch { }
+                }
+            }
 
-                UpdateRefFieldsInternal(doc);
-            });
+            // Mutate in reverse order so earlier character offsets remain valid
+            for (int i = numbered.Count - 1; i >= 0; i--)
+            {
+                string newNum = newNums[i];
+                string newLabel = "(" + newNum + ")";
+                DocumentObjectItem item = numbered[i];
+                string bmName = !string.IsNullOrEmpty(preservedNames[i])
+                    ? preservedNames[i]
+                    : MakeSafeBookmarkName("Eq", newNum);
+
+                try
+                {
+                    if (normalizeFormat && !inTable[i] && isStandalonePara[i])
+                    {
+                        // Convert standalone display equation paragraph to standard centered 1x3 equation table
+                        int ps = paraStarts[i];
+                        int pe = paraEnds[i];
+                        dynamic srcParaR = doc.Range(ps, pe);
+                        if (Convert.ToInt32(srcParaR.OMaths.Count) >= 1)
+                        {
+                            dynamic srcOmRange = srcParaR.OMaths[1].Range;
+                            int curDocEnd = Convert.ToInt32(doc.Content.End);
+                            bool hasTableBelow = false;
+                            if (pe >= curDocEnd)
+                            {
+                                doc.Range(Math.Max(0, curDocEnd - 1), Math.Max(0, curDocEnd - 1)).InsertParagraphAfter();
+                            }
+                            else
+                            {
+                                try { hasTableBelow = IsRangeInTableFast(doc.Range(pe, pe)); } catch { }
+                            }
+
+                            dynamic insBreak = doc.Range(pe, pe);
+                            insBreak.Text = hasTableBelow ? "\r\r" : "\r";
+                            if (hasTableBelow)
+                            {
+                                try
+                                {
+                                    dynamic botSpacer = doc.Range(pe + 1, pe + 2).Paragraphs[1];
+                                    botSpacer.Format.SpaceBefore = 0f;
+                                    botSpacer.Format.SpaceAfter = 0f;
+                                    botSpacer.Format.LineSpacingRule = WdLineSpaceExactly;
+                                    botSpacer.Format.LineSpacing = 2f;
+                                    botSpacer.Range.Font.Size = 2f;
+                                }
+                                catch { }
+                            }
+
+                            dynamic newTbl = doc.Tables.Add(doc.Range(pe, pe), 1, 3);
+                            NormalizeEquationTableFormatting(doc, newTbl);
+
+                            // Copy native OMath losslessly into Cell(1, 2)
+                            dynamic c2 = newTbl.Cell(1, 2);
+                            dynamic c2R = c2.Range;
+                            c2R.Collapse(WdCollapseStart);
+                            c2R.FormattedText = srcOmRange.FormattedText;
+                            c2.VerticalAlignment = WdCellAlignVerticalCenter;
+                            c2.Range.ParagraphFormat.Alignment = WdAlignCenter;
+                            try
+                            {
+                                if (Convert.ToInt32(c2.Range.OMaths.Count) >= 1)
+                                {
+                                    c2.Range.OMaths[1].Type = WdOMathDisplay;
+                                }
+                            }
+                            catch { }
+
+                            // Write right-aligned number + preserved bookmark into Cell(1, 3)
+                            dynamic c3 = newTbl.Cell(1, 3);
+                            c3.VerticalAlignment = WdCellAlignVerticalCenter;
+                            c3.Range.ParagraphFormat.Alignment = WdAlignRight;
+                            dynamic rNum = c3.Range;
+                            rNum.Collapse(WdCollapseStart);
+                            int newLblStart = Convert.ToInt32(rNum.Start);
+                            rNum.Text = newLabel;
+                            rNum.Font.NameAscii = "Times New Roman";
+                            rNum.Font.NameOther = "Times New Roman";
+                            rNum.Font.NameFarEast = "宋体";
+                            rNum.Font.Size = 10.5f;
+                            EnsureBookmarkOnRange(doc, bmName, doc.Range(newLblStart, newLblStart + newLabel.Length));
+
+                            // Remove original standalone paragraph (keeping a 2pt spacer if preceded by a table)
+                            bool hasTableAbove = false;
+                            if (ps > 0)
+                            {
+                                try { hasTableAbove = IsRangeInTableFast(doc.Range(ps - 1, ps - 1)); } catch { }
+                            }
+                            if (hasTableAbove)
+                            {
+                                if (pe - 1 > ps) doc.Range(ps, pe - 1).Delete();
+                                try
+                                {
+                                    dynamic topSpacer = doc.Range(ps, ps + 1).Paragraphs[1];
+                                    topSpacer.Format.SpaceBefore = 0f;
+                                    topSpacer.Format.SpaceAfter = 0f;
+                                    topSpacer.Format.LineSpacingRule = WdLineSpaceExactly;
+                                    topSpacer.Format.LineSpacing = 2f;
+                                    topSpacer.Range.Font.Size = 2f;
+                                }
+                                catch { }
+                            }
+                            else
+                            {
+                                doc.Range(ps, pe).Delete();
+                            }
+
+                            count++;
+                            continue;
+                        }
+                    }
+
+                    // Existing table equation or inline equation or normalizeFormat==false
+                    dynamic lblRange = doc.Range(item.LabelStart, item.LabelEnd);
+                    lblRange.Text = newLabel;
+                    int newEnd = item.LabelStart + newLabel.Length;
+                    EnsureBookmarkOnRange(doc, bmName, doc.Range(item.LabelStart, newEnd));
+
+                    if (normalizeFormat && inTable[i])
+                    {
+                        try
+                        {
+                            dynamic eqTbl = doc.Range(item.LabelStart, item.LabelStart).Tables[1];
+                            NormalizeEquationTableFormatting(doc, eqTbl);
+                            dynamic numR = doc.Range(item.LabelStart, newEnd);
+                            numR.Font.NameAscii = "Times New Roman";
+                            numR.Font.NameOther = "Times New Roman";
+                            numR.Font.NameFarEast = "宋体";
+                            numR.Font.Size = 10.5f;
+                        }
+                        catch { }
+                    }
+                    count++;
+                }
+                catch { }
+            }
+
+            UpdateRefFieldsInternal(doc);
             return count;
         }
 
@@ -4077,6 +5204,1378 @@ namespace WordCraft
             }
             catch { }
             return result;
+        }
+
+        // ============================================================
+        // Fake Citation Detection & Interactive Cross-Reference Conversion
+        // ============================================================
+
+        private static readonly Regex FakeBibRegex = new Regex(@"^\[(\d{1,3}(?:\s*[-–—~]\s*\d{1,3})?(?:\s*[,，]\s*\d{1,3}(?:\s*[-–—~]\s*\d{1,3})?)*)\]$");
+
+        public static bool ParseFakeBibCitationSpec(string raw, out List<int> numbers, out bool isRangeGroup)
+        {
+            numbers = new List<int>();
+            isRangeGroup = false;
+            if (string.IsNullOrEmpty(raw)) return false;
+            string trimmed = raw.Trim();
+            Match m = FakeBibRegex.Match(trimmed);
+            if (!m.Success) return false;
+
+            string inner = m.Groups[1].Value;
+            string[] parts = inner.Split(new char[] { ',', '，' });
+            if (parts.Length == 1)
+            {
+                string p = parts[0].Trim();
+                Match rm = Regex.Match(p, @"^(\d{1,3})\s*[-–—~]\s*(\d{1,3})$");
+                if (rm.Success)
+                {
+                    int a;
+                    int b;
+                    if (!int.TryParse(rm.Groups[1].Value, out a) || !int.TryParse(rm.Groups[2].Value, out b)) return false;
+                    if (a < 1 || b < 1 || b <= a) return false;
+                    numbers.Add(a);
+                    numbers.Add(b);
+                    isRangeGroup = true;
+                    return true;
+                }
+                int single;
+                if (!int.TryParse(p, out single) || single < 1 || single > 999) return false;
+                numbers.Add(single);
+                return true;
+            }
+
+            // Comma-separated list (possibly containing ranges like [1,3-5])
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string p = parts[i].Trim();
+                Match rm = Regex.Match(p, @"^(\d{1,3})\s*[-–—~]\s*(\d{1,3})$");
+                if (rm.Success)
+                {
+                    int a;
+                    int b;
+                    if (!int.TryParse(rm.Groups[1].Value, out a) || !int.TryParse(rm.Groups[2].Value, out b)) return false;
+                    if (a < 1 || b < 1 || b <= a || (b - a) > 50) return false;
+                    for (int k = a; k <= b; k++) numbers.Add(k);
+                }
+                else
+                {
+                    int val;
+                    if (!int.TryParse(p, out val) || val < 1 || val > 999) return false;
+                    numbers.Add(val);
+                }
+            }
+            return numbers.Count > 0;
+        }
+
+        private static bool IsPosInSpans(int pos, List<int[]> spans)
+        {
+            for (int i = 0; i < spans.Count; i++)
+            {
+                if (pos >= spans[i][0] && pos <= spans[i][1]) return true;
+            }
+            return false;
+        }
+
+        private void CollectExcludedSpans(dynamic doc, out List<int[]> fieldAndTocSpans, out int bibHeadingEnd, out int bibSectionEnd)
+        {
+            fieldAndTocSpans = new List<int[]>();
+            try
+            {
+                int fc = Math.Min((int)doc.Fields.Count, 2000);
+                for (int i = 1; i <= fc; i++)
+                {
+                    try
+                    {
+                        dynamic f = doc.Fields[i];
+                        int cs = Math.Max(0, Convert.ToInt32(f.Code.Start) - 1);
+                        int re = Convert.ToInt32(f.Result.End);
+                        if (re < cs) re = cs;
+                        fieldAndTocSpans.Add(new int[] { cs, re });
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            try
+            {
+                int tc = (int)doc.TablesOfContents.Count;
+                for (int i = 1; i <= tc; i++)
+                {
+                    try
+                    {
+                        dynamic tr = doc.TablesOfContents[i].Range;
+                        fieldAndTocSpans.Add(new int[] { Convert.ToInt32(tr.Start), Convert.ToInt32(tr.End) });
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            FindBibliographyRange(doc, out bibHeadingEnd, out bibSectionEnd);
+        }
+
+        private Dictionary<int, KeyValuePair<int, string>> BuildBibliographyMap(dynamic doc, int bibHeadingEnd, int bibSectionEnd, List<ReferenceItem> refPool)
+        {
+            Dictionary<int, KeyValuePair<int, string>> map = new Dictionary<int, KeyValuePair<int, string>>();
+            if (bibHeadingEnd > 0 && bibSectionEnd > bibHeadingEnd)
+            {
+                int autoIdx = 1;
+                try
+                {
+                    foreach (dynamic p in doc.Range(bibHeadingEnd, bibSectionEnd).Paragraphs)
+                    {
+                        try
+                        {
+                            dynamic pr = p.Range;
+                            if (IsRangeInTableFast(pr)) continue;
+                            string raw = (Convert.ToString(pr.Text) ?? "").Replace("\r", "").Replace("\a", "").Trim();
+                            if (raw.Length < 4) continue;
+                            int num = autoIdx;
+                            Match m = Regex.Match(raw, @"^\s*\[(\d{1,3})\]");
+                            if (m.Success)
+                            {
+                                int parsed;
+                                if (int.TryParse(m.Groups[1].Value, out parsed)) num = parsed;
+                            }
+                            string preview = raw.Length > 52 ? raw.Substring(0, 52) + "…" : raw;
+                            if (!map.ContainsKey(num))
+                            {
+                                map[num] = new KeyValuePair<int, string>(Convert.ToInt32(pr.Start), preview);
+                            }
+                            autoIdx++;
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+            else if (refPool != null && refPool.Count > 0)
+            {
+                for (int i = 0; i < refPool.Count; i++)
+                {
+                    string t = string.IsNullOrEmpty(refPool[i].Title) ? refPool[i].RawText : refPool[i].Title;
+                    string preview = "[" + (i + 1) + "] " + (t ?? "");
+                    if (preview.Length > 52) preview = preview.Substring(0, 52) + "…";
+                    map[i + 1] = new KeyValuePair<int, string>(-1, preview);
+                }
+            }
+            return map;
+        }
+
+        private string BuildContextSnippet(dynamic doc, int s, int e, int docEnd)
+        {
+            try
+            {
+                int ctxStart = Math.Max(0, s - 16);
+                int ctxEnd = Math.Min(Math.Max(0, docEnd - 1), e + 16);
+                string t = Convert.ToString(doc.Range(ctxStart, ctxEnd).Text) ?? "";
+                t = t.Replace("\r", " ").Replace("\n", " ").Replace("\a", " ").Replace("\u200B", "");
+                t = Regex.Replace(t, @"\s+", " ").Trim();
+                return (ctxStart > 0 ? "…" : "") + t + (ctxEnd < docEnd - 1 ? "…" : "");
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        public bool TryGetSelectionBounds(out int selStart, out int selEnd)
+        {
+            selStart = 0;
+            selEnd = 0;
+            if (!HasActiveDocument()) return false;
+            try
+            {
+                dynamic sel = _app.Selection;
+                selStart = Convert.ToInt32(sel.Start);
+                selEnd = Convert.ToInt32(sel.End);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public List<FakeCitationItem> ScanFakeCitations(List<ReferenceItem> refPool)
+        {
+            if (!HasActiveDocument()) return new List<FakeCitationItem>();
+            return ScanFakeCitationsInternal(_app.ActiveDocument, refPool, null, null);
+        }
+
+        private List<FakeCitationItem> ScanFakeCitationsInternal(
+            dynamic doc,
+            List<ReferenceItem> refPool,
+            List<DocumentObjectItem> preScannedCaptions,
+            List<DocumentObjectItem> preScannedEqs)
+        {
+            List<FakeCitationItem> items = new List<FakeCitationItem>();
+            int docEnd = Math.Max(0, Convert.ToInt32(doc.Content.End));
+            if (docEnd <= 1) return items;
+
+            List<int[]> excludedSpans;
+            int bibHeadingEnd;
+            int bibSectionEnd;
+            CollectExcludedSpans(doc, out excludedSpans, out bibHeadingEnd, out bibSectionEnd);
+
+            // Exclude bibliography heading + body
+            int bibHeadingStart = bibHeadingEnd;
+            if (bibHeadingEnd > 0)
+            {
+                try { bibHeadingStart = Convert.ToInt32(doc.Range(Math.Max(0, bibHeadingEnd - 2), Math.Max(0, bibHeadingEnd - 2)).Paragraphs[1].Range.Start); }
+                catch { bibHeadingStart = bibHeadingEnd; }
+            }
+
+            Dictionary<int, KeyValuePair<int, string>> bibMap = BuildBibliographyMap(doc, bibHeadingEnd, bibSectionEnd, refPool);
+
+            // Reuse pre-scanned captions when available (eliminates duplicate full-doc COM scans!)
+            List<DocumentObjectItem> figTbls = preScannedCaptions != null ? preScannedCaptions : ScanDocumentFiguresAndTables();
+            Dictionary<string, DocumentObjectItem> figMap = new Dictionary<string, DocumentObjectItem>();
+            Dictionary<string, DocumentObjectItem> tblMap = new Dictionary<string, DocumentObjectItem>();
+            List<int[]> figCapSpans = new List<int[]>();
+            List<int[]> tblCapSpans = new List<int[]>();
+            for (int i = 0; i < figTbls.Count; i++)
+            {
+                DocumentObjectItem obj = figTbls[i];
+                if (obj.Kind != "figure" && obj.Kind != "table") continue;
+                string key = NormalizeObjectNumberKey(obj.Label ?? "");
+                try
+                {
+                    dynamic pr = GetParagraphAtRangeStart(doc, obj.RangeStart).Range;
+                    int[] sp = new int[] { Convert.ToInt32(pr.Start), Convert.ToInt32(pr.End) };
+                    if (obj.Kind == "figure")
+                    {
+                        figCapSpans.Add(sp);
+                        if (key.Length > 0 && !figMap.ContainsKey(key)) figMap[key] = obj;
+                    }
+                    else
+                    {
+                        tblCapSpans.Add(sp);
+                        if (key.Length > 0 && !tblMap.ContainsKey(key)) tblMap[key] = obj;
+                    }
+                }
+                catch { }
+            }
+
+            // Reuse pre-scanned equations when available
+            List<DocumentObjectItem> eqs = preScannedEqs != null ? preScannedEqs : ScanDocumentEquationsInternal(doc);
+            Dictionary<string, DocumentObjectItem> eqMap = new Dictionary<string, DocumentObjectItem>();
+            List<int[]> eqSpans = new List<int[]>();
+            for (int i = 0; i < eqs.Count; i++)
+            {
+                DocumentObjectItem obj = eqs[i];
+                if (obj.LabelStart < 0) continue;
+                string key = NormalizeObjectNumberKey(obj.Label ?? "");
+                if (key.Length > 0 && !eqMap.ContainsKey(key)) eqMap[key] = obj;
+                try
+                {
+                    dynamic pr = doc.Range(obj.LabelStart, obj.LabelStart).Paragraphs[1].Range;
+                    eqSpans.Add(new int[] { Convert.ToInt32(pr.Start), Convert.ToInt32(pr.End) });
+                }
+                catch { }
+            }
+
+            // Pass A: Fake bibliography citations [1], [2,3], [1-3]
+            try
+            {
+                dynamic fr = doc.Range(0, docEnd);
+                dynamic f = fr.Find;
+                f.ClearFormatting();
+                f.Text = "[";
+                f.Forward = true;
+                f.Wrap = 0;
+                int guard = 0;
+                while (items.Count < 300 && guard++ < 2000 && (bool)f.Execute())
+                {
+                    int s = Convert.ToInt32(fr.Start);
+                    if (bibHeadingStart > 0 && s >= bibHeadingStart && s <= bibSectionEnd)
+                    {
+                        fr.Collapse(WdCollapseEnd);
+                        continue;
+                    }
+                    if (!IsPosInSpans(s, excludedSpans))
+                    {
+                        int peekEnd = Math.Min(docEnd - 1, s + 24);
+                        string peek = Convert.ToString(doc.Range(s, peekEnd).Text) ?? "";
+                        int closeIdx = peek.IndexOf(']');
+                        if (closeIdx > 1)
+                        {
+                            string candidate = peek.Substring(0, closeIdx + 1);
+                            List<int> nums;
+                            bool isRange;
+                            if (ParseFakeBibCitationSpec(candidate, out nums, out isRange))
+                            {
+                                int e = s + candidate.Length;
+                                FakeCitationItem it = new FakeCitationItem();
+                                it.Kind = "bib";
+                                it.RawText = candidate;
+                                it.RangeStart = s;
+                                it.RangeEnd = e;
+                                it.TargetNumbers = nums;
+                                it.IsRangeGroup = isRange;
+                                it.ContextPreview = BuildContextSnippet(doc, s, e, docEnd);
+
+                                bool allFound = nums.Count > 0;
+                                List<string> previews = new List<string>();
+                                List<int> missingNums = new List<int>();
+                                int firstTargetStart = -1;
+                                for (int k = 0; k < nums.Count; k++)
+                                {
+                                    KeyValuePair<int, string> entry;
+                                    if (bibMap.TryGetValue(nums[k], out entry))
+                                    {
+                                        if (firstTargetStart < 0 && entry.Key >= 0) firstTargetStart = entry.Key;
+                                        if (previews.Count < 2) previews.Add(entry.Value);
+                                    }
+                                    else
+                                    {
+                                        allFound = false;
+                                        missingNums.Add(nums[k]);
+                                    }
+                                }
+                                it.CanConvert = allFound;
+                                if (allFound)
+                                {
+                                    it.TargetRangeStart = firstTargetStart;
+                                    it.TargetRangeEnd = -1;
+                                    it.TargetPreview = string.Join("；", previews.ToArray()) + (nums.Count > 2 ? " …" : "");
+                                }
+                                else
+                                {
+                                    it.TargetPreview = "未在文献列表或文献池中找到 [" + string.Join(",", missingNums.ConvertAll(delegate(int n) { return n.ToString(); }).ToArray()) + "]";
+                                }
+                                items.Add(it);
+                            }
+                        }
+                    }
+                    fr.Collapse(WdCollapseEnd);
+                }
+            }
+            catch { }
+
+            // Pass B: Fake figure references (图1, 图 4-1, 图 4-1(a), 图 A-1, 图 2.3.1, etc.)
+            ScanFakeCaptionRefsInternal(doc, docEnd, "图", "figure", FigRefPattern, excludedSpans, figCapSpans, bibHeadingStart, bibSectionEnd, figMap, items);
+
+            // Pass C: Fake table references (表1, 表 3.2, 表 4-1, 表 A-1, etc.)
+            ScanFakeCaptionRefsInternal(doc, docEnd, "表", "table", TblRefPattern, excludedSpans, tblCapSpans, bibHeadingStart, bibSectionEnd, tblMap, items);
+
+            // Pass D: Fake equation references (式(4-1), 公式 4-2, 方程(A-1), Eq.(4-1), etc.)
+            ScanFakeEquationRefsInternal(doc, docEnd, "式", excludedSpans, eqSpans, bibHeadingStart, bibSectionEnd, eqMap, items);
+            ScanFakeEquationRefsInternal(doc, docEnd, "方程", excludedSpans, eqSpans, bibHeadingStart, bibSectionEnd, eqMap, items);
+            ScanFakeEquationRefsInternal(doc, docEnd, "Eq", excludedSpans, eqSpans, bibHeadingStart, bibSectionEnd, eqMap, items);
+
+            items.Sort(delegate(FakeCitationItem a, FakeCitationItem b) { return a.RangeStart.CompareTo(b.RangeStart); });
+            List<FakeCitationItem> dedup = new List<FakeCitationItem>();
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (dedup.Count > 0 && items[i].RangeStart < dedup[dedup.Count - 1].RangeEnd) continue;
+                dedup.Add(items[i]);
+            }
+            return dedup;
+        }
+
+        private void ScanFakeEquationRefsInternal(
+            dynamic doc,
+            int docEnd,
+            string keyword,
+            List<int[]> excludedSpans,
+            List<int[]> eqSpans,
+            int bibHeadingStart,
+            int bibSectionEnd,
+            Dictionary<string, DocumentObjectItem> eqMap,
+            List<FakeCitationItem> items)
+        {
+            try
+            {
+                dynamic fr = doc.Range(0, docEnd);
+                dynamic f = fr.Find;
+                f.ClearFormatting();
+                f.Text = keyword;
+                f.Forward = true;
+                f.Wrap = 0;
+                int guard = 0;
+                while (items.Count < 300 && guard++ < 2000 && (bool)f.Execute())
+                {
+                    int s = Convert.ToInt32(fr.Start);
+                    if ((bibHeadingStart > 0 && s >= bibHeadingStart && s <= bibSectionEnd) ||
+                        IsPosInSpans(s, excludedSpans) ||
+                        IsPosInSpans(s, eqSpans))
+                    {
+                        fr.Collapse(WdCollapseEnd);
+                        continue;
+                    }
+                    int peekEnd = Math.Min(docEnd - 1, s + 24);
+                    string peek = Convert.ToString(doc.Range(s, peekEnd).Text) ?? "";
+                    string prevChar = "";
+                    bool hasGong = false;
+                    if (s > 0)
+                    {
+                        try
+                        {
+                            prevChar = Convert.ToString(doc.Range(s - 1, s).Text) ?? "";
+                            if (keyword == "式" && prevChar == "公") hasGong = true;
+                        }
+                        catch { }
+                    }
+
+                    string rawMatch;
+                    string numText;
+                    string eqPrefix;
+                    if (ExtractEquationFakeRef(peek, hasGong, prevChar, out rawMatch, out numText, out eqPrefix))
+                    {
+                        int fullStart = hasGong ? (s - 1) : s;
+                        int fullEnd = fullStart + rawMatch.Length;
+                        DocumentObjectItem targetEq;
+                        string matchedKey;
+                        bool matchedViaSub;
+                        bool ok = TryResolveTargetObject(numText, eqMap, out targetEq, out matchedKey, out matchedViaSub);
+
+                        FakeCitationItem it = new FakeCitationItem();
+                        it.Kind = "equation";
+                        it.RawText = rawMatch;
+                        it.EqPrefix = eqPrefix;
+                        it.TargetKey = ok ? matchedKey : NormalizeObjectNumberKey(numText);
+                        it.RangeStart = fullStart;
+                        it.RangeEnd = fullEnd;
+                        it.ContextPreview = BuildContextSnippet(doc, fullStart, fullEnd, docEnd);
+                        it.CanConvert = ok;
+                        if (ok)
+                        {
+                            it.TargetRangeStart = targetEq.RangeStart;
+                            it.TargetRangeEnd = (targetEq.LabelEnd > targetEq.RangeStart) ? targetEq.LabelEnd : -1;
+                        }
+                        it.TargetPreview = ok
+                            ? targetEq.FullText
+                            : ("未在文档中找到对应编号公式 (" + NormalizeObjectNumberKey(numText) + ")");
+                        items.Add(it);
+                    }
+                    fr.Collapse(WdCollapseEnd);
+                }
+            }
+            catch { }
+        }
+
+        private void ScanFakeCaptionRefsInternal(
+            dynamic doc,
+            int docEnd,
+            string findText,
+            string kind,
+            string pattern,
+            List<int[]> excludedSpans,
+            List<int[]> captionParaSpans,
+            int bibHeadingStart,
+            int bibSectionEnd,
+            Dictionary<string, DocumentObjectItem> targetMap,
+            List<FakeCitationItem> items)
+        {
+            try
+            {
+                dynamic fr = doc.Range(0, docEnd);
+                dynamic f = fr.Find;
+                f.ClearFormatting();
+                f.Text = findText;
+                f.Forward = true;
+                f.Wrap = 0;
+                int guard = 0;
+                while (items.Count < 300 && guard++ < 2000 && (bool)f.Execute())
+                {
+                    int s = Convert.ToInt32(fr.Start);
+                    if ((bibHeadingStart > 0 && s >= bibHeadingStart && s <= bibSectionEnd) ||
+                        IsPosInSpans(s, excludedSpans) ||
+                        IsPosInSpans(s, captionParaSpans))
+                    {
+                        fr.Collapse(WdCollapseEnd);
+                        continue;
+                    }
+                    int peekEnd = Math.Min(docEnd - 1, s + 22);
+                    string peek = Convert.ToString(doc.Range(s, peekEnd).Text) ?? "";
+                    Match m = Regex.Match(peek, pattern);
+                    if (m.Success)
+                    {
+                        string matchedFull = m.Groups[1].Value;
+                        string rawNum = m.Groups[2].Value;
+                        string normNum = NormalizeObjectNumberKey(rawNum);
+
+                        DocumentObjectItem targetObj;
+                        string matchedKey;
+                        bool matchedViaSub;
+                        bool ok = TryResolveTargetObject(rawNum, targetMap, out targetObj, out matchedKey, out matchedViaSub);
+
+                        // If matched subfigure (e.g. body says 图 4-1(a) but caption is 图 4-1),
+                        // only replace base 图 4-1 so (a) remains intact right after the live REF field!
+                        string rawToReplace = matchedFull;
+                        if (ok && matchedViaSub)
+                        {
+                            Match baseTrim = Regex.Match(matchedFull, @"^(.*?\d)\s*(?:[（(][a-zA-Z][）)]|[a-z])$");
+                            if (baseTrim.Success)
+                            {
+                                rawToReplace = baseTrim.Groups[1].Value;
+                            }
+                        }
+
+                        int e = s + rawToReplace.Length;
+                        FakeCitationItem it = new FakeCitationItem();
+                        it.Kind = kind;
+                        it.RawText = rawToReplace;
+                        it.TargetKey = ok ? matchedKey : normNum;
+                        it.RangeStart = s;
+                        it.RangeEnd = e;
+                        it.ContextPreview = BuildContextSnippet(doc, s, e, docEnd);
+                        it.CanConvert = ok;
+                        if (ok)
+                        {
+                            it.TargetRangeStart = targetObj.RangeStart;
+                            it.TargetRangeEnd = -1;
+                        }
+                        it.TargetPreview = ok
+                            ? targetObj.FullText
+                            : ("未在文档中找到「" + findText + " " + normNum + "」题注");
+                        items.Add(it);
+                    }
+                    fr.Collapse(WdCollapseEnd);
+                }
+            }
+            catch { }
+        }
+
+        public void HighlightRange(int rangeStart, int rangeEnd)
+        {
+            if (!HasActiveDocument()) return;
+            dynamic doc = _app.ActiveDocument;
+            int maxPos = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
+            int s = Math.Max(0, Math.Min(rangeStart, maxPos));
+            int e = Math.Max(s, Math.Min(rangeEnd, maxPos));
+            dynamic r = doc.Range(s, e);
+            r.Select();
+            try { _app.ActiveWindow.ScrollIntoView(r, true); } catch { }
+        }
+
+        public void JumpToTargetRange(int targetRangeStart, int targetRangeEnd)
+        {
+            if (!HasActiveDocument() || targetRangeStart < 0) return;
+            dynamic doc = _app.ActiveDocument;
+            int maxPos = Math.Max(0, Convert.ToInt32(doc.Content.End) - 1);
+            int s = Math.Max(0, Math.Min(targetRangeStart, maxPos));
+            dynamic r;
+            if (targetRangeEnd > targetRangeStart)
+            {
+                int e = Math.Max(s, Math.Min(targetRangeEnd, maxPos));
+                r = doc.Range(s, e);
+            }
+            else
+            {
+                r = GetParagraphAtRangeStart(doc, s).Range;
+            }
+            r.Select();
+            try { _app.ActiveWindow.ScrollIntoView(r, true); } catch { }
+        }
+
+        private string EnsureBibEntryBookmarkByNumber(dynamic doc, int num, List<ReferenceItem> refPool, string refStyle)
+        {
+            int bibHeadingEnd;
+            int bibSectionEnd;
+            FindBibliographyRange(doc, out bibHeadingEnd, out bibSectionEnd);
+
+            if (bibHeadingEnd > 0 && bibSectionEnd > bibHeadingEnd)
+            {
+                // First check for existing _WCRef_Bib_* bookmark on matching numbered line
+                int targetParaStart = -1;
+                int targetPrefixLen = 0;
+                int autoIdx = 1;
+                foreach (dynamic p in doc.Range(bibHeadingEnd, bibSectionEnd).Paragraphs)
+                {
+                    try
+                    {
+                        dynamic pr = p.Range;
+                        if (IsRangeInTableFast(pr)) continue;
+                        string raw = (Convert.ToString(pr.Text) ?? "").Replace("\r", "").Replace("\a", "").Trim();
+                        if (raw.Length < 4) continue;
+                        int curNum = autoIdx;
+                        int pLen = 0;
+                        Match m = Regex.Match(raw, @"^\s*(\[(\d{1,3})\])");
+                        if (m.Success)
+                        {
+                            int parsed;
+                            if (int.TryParse(m.Groups[2].Value, out parsed)) curNum = parsed;
+                            pLen = m.Groups[1].Length;
+                        }
+                        if (curNum == num)
+                        {
+                            targetParaStart = Convert.ToInt32(pr.Start);
+                            targetPrefixLen = pLen > 0 ? pLen : Math.Min(3, raw.Length);
+                            break;
+                        }
+                        autoIdx++;
+                    }
+                    catch { }
+                }
+
+                if (targetParaStart >= 0)
+                {
+                    bool prevShowHidden = false;
+                    bool changedShowHidden = false;
+                    try
+                    {
+                        prevShowHidden = (bool)doc.Bookmarks.ShowHidden;
+                        if (!prevShowHidden) { doc.Bookmarks.ShowHidden = true; changedShowHidden = true; }
+                        foreach (dynamic bm in doc.Bookmarks)
+                        {
+                            try
+                            {
+                                string bn = Convert.ToString(bm.Name) ?? "";
+                                if (!bn.StartsWith("_WCRef_Bib_")) continue;
+                                dynamic br = bm.Range;
+                                if (Convert.ToInt32(br.Paragraphs[1].Range.Start) == targetParaStart)
+                                {
+                                    return bn;
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (changedShowHidden) { try { doc.Bookmarks.ShowHidden = prevShowHidden; } catch { } }
+                    }
+
+                    string bmName = MakeSafeBookmarkName("Bib", "Doc_" + num);
+                    EnsureBookmarkOnRange(doc, bmName, doc.Range(targetParaStart, targetParaStart + targetPrefixLen));
+                    return bmName;
+                }
+            }
+            else if (refPool != null && num >= 1 && num <= refPool.Count)
+            {
+                SyncBibliographyInternal(doc, refPool, refStyle);
+                string key = string.IsNullOrEmpty(refPool[num - 1].Id) ? num.ToString() : refPool[num - 1].Id;
+                return MakeSafeBookmarkName("Bib", key);
+            }
+
+            throw new InvalidOperationException("未找到参考文献条目 [" + num + "]。");
+        }
+
+        private void ConvertFakeCitationCore(dynamic doc, FakeCitationItem item, List<ReferenceItem> refPool, string refStyle)
+        {
+            string currentText = Convert.ToString(doc.Range(item.RangeStart, item.RangeEnd).Text) ?? "";
+            if (currentText != item.RawText)
+            {
+                throw new InvalidOperationException("该位置文本已变化，请点击「重新扫描」。");
+            }
+
+            if (item.Kind == "bib")
+            {
+                List<string> bmNames = new List<string>();
+                for (int i = 0; i < item.TargetNumbers.Count; i++)
+                {
+                    bmNames.Add(EnsureBibEntryBookmarkByNumber(doc, item.TargetNumbers[i], refPool, refStyle));
+                }
+
+                doc.Range(item.RangeStart, item.RangeEnd).Delete();
+                int insPos = item.RangeStart;
+                if (item.IsRangeGroup && bmNames.Count == 2)
+                {
+                    InsertRefFieldAtRange(doc, doc.Range(insPos, insPos), bmNames[0], true);
+                    insPos = Convert.ToInt32(_app.Selection.Start);
+                    dynamic dashR = doc.Range(insPos, insPos);
+                    dashR.Text = "–";
+                    dashR.Font.Superscript = -1;
+                    dashR.Font.NameAscii = "Times New Roman";
+                    insPos = Convert.ToInt32(dashR.End);
+                    InsertRefFieldAtRange(doc, doc.Range(insPos, insPos), bmNames[1], true);
+                }
+                else
+                {
+                    for (int i = 0; i < bmNames.Count; i++)
+                    {
+                        InsertRefFieldAtRange(doc, doc.Range(insPos, insPos), bmNames[i], true);
+                        insPos = Convert.ToInt32(_app.Selection.Start);
+                    }
+                }
+            }
+            else if (item.Kind == "figure" || item.Kind == "table")
+            {
+                bool isFig = (item.Kind == "figure");
+                string prefix = isFig ? "Fig" : "Tbl";
+                string leadPattern = isFig ? FigLeadPattern : TblLeadPattern;
+                List<DocumentObjectItem> all = ScanDocumentFiguresAndTables();
+                DocumentObjectItem target = null;
+                for (int i = 0; i < all.Count; i++)
+                {
+                    if (all[i].Kind != item.Kind) continue;
+                    string k = NormalizeObjectNumberKey(all[i].Label ?? "");
+                    if (k == item.TargetKey) { target = all[i]; break; }
+                }
+                if (target == null) throw new InvalidOperationException("未找到目标题注「" + item.TargetKey + "」。");
+
+                dynamic pr = GetParagraphAtRangeStart(doc, target.RangeStart).Range;
+                string pTxt = Convert.ToString(pr.Text) ?? "";
+                Match m = Regex.Match(pTxt, leadPattern);
+                if (!m.Success) throw new InvalidOperationException("未识别到目标题注前缀。");
+
+                int pStart = Convert.ToInt32(pr.Start);
+                int lblStart = pStart + m.Groups[1].Index;
+                int lblEnd = lblStart + m.Groups[1].Length;
+                string numKey = NormalizeObjectNumberKey(m.Groups[2].Value);
+                string bmName = ResolveCaptionBookmarkName(doc, prefix, numKey, lblStart, lblEnd);
+                EnsureBookmarkOnRange(doc, bmName, doc.Range(lblStart, lblEnd));
+
+                doc.Range(item.RangeStart, item.RangeEnd).Delete();
+                InsertRefFieldAtRange(doc, doc.Range(item.RangeStart, item.RangeStart), bmName, false);
+            }
+            else if (item.Kind == "equation")
+            {
+                List<DocumentObjectItem> eqs = ScanDocumentEquationsInternal(doc);
+                DocumentObjectItem targetEq = null;
+                for (int i = 0; i < eqs.Count; i++)
+                {
+                    if (eqs[i].LabelStart < 0) continue;
+                    string k = NormalizeObjectNumberKey(eqs[i].Label ?? "");
+                    if (k == item.TargetKey) { targetEq = eqs[i]; break; }
+                }
+                if (targetEq == null) throw new InvalidOperationException("未找到目标编号公式 (" + item.TargetKey + ")。");
+
+                string bmName = ResolveCaptionBookmarkName(doc, "Eq", item.TargetKey, targetEq.LabelStart, targetEq.LabelEnd);
+                EnsureBookmarkOnRange(doc, bmName, doc.Range(targetEq.LabelStart, targetEq.LabelEnd));
+
+                string eqPrefix = string.IsNullOrEmpty(item.EqPrefix) ? "式" : item.EqPrefix;
+                dynamic targetR = doc.Range(item.RangeStart, item.RangeEnd);
+                // Atomic replace avoids Word Smart Cut & Paste trimming a preceding space before punctuation (e.g. " 及 Eq.(4-1)。")
+                targetR.Text = eqPrefix;
+                int refPos = Convert.ToInt32(targetR.End);
+                InsertRefFieldAtRange(doc, doc.Range(refPos, refPos), bmName, false);
+            }
+        }
+
+        public static void InferAuditSelectionMeta(
+            string selectedText,
+            string defaultKind,
+            out string kind,
+            out string numberCore,
+            out string eqPrefix,
+            out List<int> bibNums,
+            out bool isBibRange)
+        {
+            kind = string.IsNullOrEmpty(defaultKind) ? "figure" : defaultKind;
+            numberCore = "";
+            eqPrefix = "式";
+            bibNums = new List<int>();
+            isBibRange = false;
+
+            if (string.IsNullOrEmpty(selectedText)) return;
+            string t = selectedText.Replace("\r", "").Replace("\a", "").Trim();
+            if (t.Length == 0) return;
+
+            List<int> parsedBib;
+            bool parsedRange;
+            if (ParseFakeBibCitationSpec(t, out parsedBib, out parsedRange))
+            {
+                kind = "bib";
+                numberCore = t;
+                bibNums = parsedBib;
+                isBibRange = parsedRange;
+                eqPrefix = "";
+                return;
+            }
+
+            Match mf = Regex.Match(t, FigRefPattern);
+            if (mf.Success && mf.Length == t.Length)
+            {
+                kind = "figure";
+                numberCore = NormalizeObjectNumberKey(mf.Groups[2].Value);
+                eqPrefix = "";
+                return;
+            }
+
+            Match mt = Regex.Match(t, TblRefPattern);
+            if (mt.Success && mt.Length == t.Length)
+            {
+                kind = "table";
+                numberCore = NormalizeObjectNumberKey(mt.Groups[2].Value);
+                eqPrefix = "";
+                return;
+            }
+
+            string eqRaw;
+            string eqNum;
+            string eqPre;
+            bool hasGong = t.StartsWith("公式");
+            string probe = hasGong ? t.Substring(1) : t;
+            if (ExtractEquationFakeRef(probe, hasGong, hasGong ? "公" : "", out eqRaw, out eqNum, out eqPre) && eqRaw == t)
+            {
+                kind = "equation";
+                numberCore = NormalizeObjectNumberKey(eqNum);
+                eqPrefix = eqPre;
+                return;
+            }
+
+            Match me = EqNumberExactRegex.Match(t);
+            if (me.Success)
+            {
+                kind = "equation";
+                numberCore = NormalizeObjectNumberKey(me.Groups[2].Value);
+                eqPrefix = "";
+                return;
+            }
+
+            // Fallback: custom label or bare number — preserve defaultKind
+            numberCore = NormalizeObjectNumberKey(t);
+            if (kind != "equation") eqPrefix = "";
+        }
+
+        private bool GetCleanSelectionRange(dynamic doc, out int cleanStart, out int cleanEnd, out string cleanText)
+        {
+            cleanStart = 0;
+            cleanEnd = 0;
+            cleanText = "";
+            dynamic sel = _app.Selection;
+            int s = Convert.ToInt32(sel.Start);
+            int e = Convert.ToInt32(sel.End);
+            if (e <= s) return false;
+
+            string raw = Convert.ToString(doc.Range(s, e).Text) ?? "";
+            int lead = 0;
+            while (lead < raw.Length && (raw[lead] == ' ' || raw[lead] == '\t' || raw[lead] == '\r' || raw[lead] == '\n' || raw[lead] == '\a' || raw[lead] == '\u00A0' || raw[lead] == '\u3000')) lead++;
+            int trail = 0;
+            while (trail < raw.Length - lead)
+            {
+                char ch = raw[raw.Length - 1 - trail];
+                if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\a' || ch == '\u00A0' || ch == '\u3000') trail++;
+                else break;
+            }
+            cleanStart = s + lead;
+            cleanEnd = e - trail;
+            if (cleanEnd <= cleanStart) return false;
+            cleanText = raw.Substring(lead, raw.Length - lead - trail);
+            return true;
+        }
+
+        public CitationAuditItem CaptureSelectionAsAuditItem(string role, List<ReferenceItem> refPool)
+        {
+            if (!HasActiveDocument()) throw new InvalidOperationException("请先打开 Word 文档。");
+            dynamic doc = _app.ActiveDocument;
+            int docEnd = Math.Max(0, Convert.ToInt32(doc.Content.End));
+
+            int cleanStart;
+            int cleanEnd;
+            string rawText;
+            if (!GetCleanSelectionRange(doc, out cleanStart, out cleanEnd, out rawText))
+            {
+                if (role == "target")
+                {
+                    // Auto-detect label prefix from current paragraph if user placed cursor inside caption
+                    dynamic pr = _app.Selection.Paragraphs[1].Range;
+                    int ps = Convert.ToInt32(pr.Start);
+                    string pRaw = Convert.ToString(pr.Text) ?? "";
+                    Match mFig = Regex.Match(pRaw, FigLeadPattern);
+                    Match mTbl = Regex.Match(pRaw, TblLeadPattern);
+                    Match mEq = EqNumberRegex.Match(pRaw);
+                    Match m = mFig.Success ? mFig : (mTbl.Success ? mTbl : mEq);
+                    if (m.Success)
+                    {
+                        cleanStart = ps + m.Groups[1].Index;
+                        cleanEnd = cleanStart + m.Groups[1].Length;
+                        rawText = m.Groups[1].Value;
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException("请先在 Word 中用鼠标框选要作为「被引用对象」的标号文字（例如 表 6-5、图 3-2 或 (1-1)）。");
+                    }
+                }
+                else
+                {
+                    throw new InvalidOperationException("请先在 Word 中用鼠标框选要作为「正文引用」的文字（例如 表 6-5、式(1) 或 [3]）。");
+                }
+            }
+
+            string kind;
+            string numCore;
+            string eqPrefix;
+            List<int> bibNums;
+            bool isBibRange;
+            InferAuditSelectionMeta(rawText, "figure", out kind, out numCore, out eqPrefix, out bibNums, out isBibRange);
+
+            string fullPara = "";
+            int pStart = -1;
+            int pEnd = -1;
+            try
+            {
+                dynamic pr = doc.Range(cleanStart, cleanStart).Paragraphs[1].Range;
+                pStart = Convert.ToInt32(pr.Start);
+                pEnd = Convert.ToInt32(pr.End);
+                fullPara = (Convert.ToString(pr.Text) ?? "").Replace("\r", "").Replace("\a", "").Trim();
+            }
+            catch { }
+
+            CitationAuditItem it = new CitationAuditItem();
+            it.Kind = kind;
+            it.DetectedRole = role;
+            it.ConfirmedRole = role;
+            it.IsUserConfirmed = true;
+            it.IsManual = true;
+            it.IsSuspicious = false;
+            it.SuspiciousReason = "";
+            it.RawText = rawText;
+            it.OriginalNumber = numCore;
+            it.ConfirmedNumber = numCore;
+            it.EqPrefix = eqPrefix;
+            it.TargetNumbers = bibNums;
+            it.IsRangeGroup = isBibRange;
+            it.RangeStart = cleanStart;
+            it.RangeEnd = cleanEnd;
+            it.LabelStart = cleanStart;
+            it.LabelEnd = cleanEnd;
+            it.ParaStart = pStart;
+            it.ParaEnd = pEnd;
+            it.ContextPreview = BuildContextSnippet(doc, cleanStart, cleanEnd, docEnd);
+            it.FullParagraphText = fullPara.Length > 0 ? fullPara : it.ContextPreview;
+            it.CanConvert = true;
+            return it;
+        }
+
+        public void ReplaceAuditItemFromSelection(CitationAuditItem item)
+        {
+            if (item == null) throw new InvalidOperationException("条目无效。");
+            if (!HasActiveDocument()) throw new InvalidOperationException("请先打开 Word 文档。");
+            dynamic doc = _app.ActiveDocument;
+            int docEnd = Math.Max(0, Convert.ToInt32(doc.Content.End));
+
+            int cleanStart;
+            int cleanEnd;
+            string rawText;
+            if (!GetCleanSelectionRange(doc, out cleanStart, out cleanEnd, out rawText))
+            {
+                throw new InvalidOperationException("请先在 Word 中用鼠标框选新的正确文字，再点击「改选区」。");
+            }
+
+            string kind;
+            string numCore;
+            string eqPrefix;
+            List<int> bibNums;
+            bool isBibRange;
+            InferAuditSelectionMeta(rawText, item.Kind, out kind, out numCore, out eqPrefix, out bibNums, out isBibRange);
+
+            string fullPara = "";
+            int pStart = -1;
+            int pEnd = -1;
+            try
+            {
+                dynamic pr = doc.Range(cleanStart, cleanStart).Paragraphs[1].Range;
+                pStart = Convert.ToInt32(pr.Start);
+                pEnd = Convert.ToInt32(pr.End);
+                fullPara = (Convert.ToString(pr.Text) ?? "").Replace("\r", "").Replace("\a", "").Trim();
+            }
+            catch { }
+
+            item.Kind = kind;
+            item.RawText = rawText;
+            item.OriginalNumber = numCore;
+            item.ConfirmedNumber = numCore;
+            item.EqPrefix = eqPrefix;
+            item.TargetNumbers = bibNums;
+            item.IsRangeGroup = isBibRange;
+            item.RangeStart = cleanStart;
+            item.RangeEnd = cleanEnd;
+            item.LabelStart = cleanStart;
+            item.LabelEnd = cleanEnd;
+            item.ParaStart = pStart;
+            item.ParaEnd = pEnd;
+            item.ContextPreview = BuildContextSnippet(doc, cleanStart, cleanEnd, docEnd);
+            item.FullParagraphText = fullPara.Length > 0 ? fullPara : item.ContextPreview;
+            item.IsUserConfirmed = true;
+            item.IsSuspicious = false;
+            item.SuspiciousReason = "";
+            item.IsApplied = false;
+        }
+
+        private void FillParaBounds(dynamic doc, CitationAuditItem it)
+        {
+            try
+            {
+                dynamic pr = doc.Range(it.RangeStart, it.RangeStart).Paragraphs[1].Range;
+                it.ParaStart = Convert.ToInt32(pr.Start);
+                it.ParaEnd = Convert.ToInt32(pr.End);
+            }
+            catch { }
+        }
+
+        public List<CitationAuditItem> ScanCitationAudit(List<ReferenceItem> refPool)
+        {
+            List<CitationAuditItem> result = new List<CitationAuditItem>();
+            if (!HasActiveDocument()) return result;
+            dynamic doc = _app.ActiveDocument;
+
+            // 1. Classified figure & table captions (single scan, reused for fake-citation pass!)
+            List<CitationAuditItem> ambCaps;
+            List<DocumentObjectItem> confirmedCaps = ScanClassifiedCaptionsInternal(doc, "all", out ambCaps);
+            for (int i = 0; i < ambCaps.Count; i++)
+            {
+                ambCaps[i].IsUserConfirmed = false;
+                FillParaBounds(doc, ambCaps[i]);
+                result.Add(ambCaps[i]);
+            }
+            for (int i = 0; i < confirmedCaps.Count; i++)
+            {
+                DocumentObjectItem c = confirmedCaps[i];
+                string numKey = NormalizeObjectNumberKey(c.Label ?? "");
+                CitationAuditItem it = new CitationAuditItem();
+                it.Kind = c.Kind;
+                it.DetectedRole = "target";
+                it.ConfirmedRole = "target";
+                it.IsUserConfirmed = false;
+                it.IsSuspicious = false;
+                it.RawText = c.Label;
+                it.OriginalNumber = numKey;
+                it.ConfirmedNumber = numKey;
+                it.FullParagraphText = c.FullText;
+                it.ContextPreview = (c.FullText ?? "").Length > 72 ? c.FullText.Substring(0, 72) + "…" : (c.FullText ?? "");
+                it.RangeStart = c.LabelStart;
+                it.RangeEnd = c.LabelEnd;
+                it.LabelStart = c.LabelStart;
+                it.LabelEnd = c.LabelEnd;
+                it.CanConvert = true;
+                FillParaBounds(doc, it);
+                result.Add(it);
+            }
+
+            // 2. Numbered equations (single scan, reused for fake-citation pass!)
+            List<DocumentObjectItem> eqs = ScanDocumentEquationsInternal(doc);
+            for (int i = 0; i < eqs.Count; i++)
+            {
+                if (eqs[i].LabelStart < 0 || eqs[i].LabelEnd <= eqs[i].LabelStart) continue;
+                string numKey = NormalizeObjectNumberKey(eqs[i].Label ?? "");
+                CitationAuditItem it = new CitationAuditItem();
+                it.Kind = "equation";
+                it.DetectedRole = "target";
+                it.ConfirmedRole = "target";
+                it.IsUserConfirmed = false;
+                it.IsSuspicious = false;
+                it.RawText = eqs[i].Label;
+                it.OriginalNumber = numKey;
+                it.ConfirmedNumber = numKey;
+                it.FullParagraphText = eqs[i].FullText;
+                it.ContextPreview = eqs[i].FullText;
+                it.RangeStart = eqs[i].LabelStart;
+                it.RangeEnd = eqs[i].LabelEnd;
+                it.LabelStart = eqs[i].LabelStart;
+                it.LabelEnd = eqs[i].LabelEnd;
+                it.CanConvert = true;
+                FillParaBounds(doc, it);
+                result.Add(it);
+            }
+
+            // 3. Body fake citations (reuses confirmedCaps & eqs — ZERO duplicate full-doc scans!)
+            List<FakeCitationItem> fakes = ScanFakeCitationsInternal(doc, refPool, confirmedCaps, eqs);
+            for (int i = 0; i < fakes.Count; i++)
+            {
+                FakeCitationItem fc = fakes[i];
+                int pStart = -1;
+                int pEnd = -1;
+                bool startsPara = false;
+                try
+                {
+                    dynamic pr = doc.Range(fc.RangeStart, fc.RangeStart).Paragraphs[1].Range;
+                    pStart = Convert.ToInt32(pr.Start);
+                    pEnd = Convert.ToInt32(pr.End);
+                    string before = (Convert.ToString(doc.Range(pStart, fc.RangeStart).Text) ?? "").Trim();
+                    if (before.Length == 0 && (fc.Kind == "figure" || fc.Kind == "table")) startsPara = true;
+                }
+                catch { }
+
+                CitationAuditItem it = new CitationAuditItem();
+                it.Kind = fc.Kind;
+                it.DetectedRole = "citation";
+                it.ConfirmedRole = "citation";
+                it.IsUserConfirmed = false;
+                it.IsSuspicious = (!fc.CanConvert || startsPara);
+                if (!fc.CanConvert) it.SuspiciousReason = "未找到匹配目标编号，请核对标号、切换身份或框选正确文字";
+                else if (startsPara) it.SuspiciousReason = "位于段落开头，已初判为正文引用，请确认";
+                it.RawText = fc.RawText;
+                it.OriginalNumber = fc.Kind == "bib" ? fc.RawText : NormalizeObjectNumberKey(fc.TargetKey);
+                it.ConfirmedNumber = it.OriginalNumber;
+                it.ContextPreview = fc.ContextPreview;
+                it.FullParagraphText = fc.ContextPreview;
+                it.RangeStart = fc.RangeStart;
+                it.RangeEnd = fc.RangeEnd;
+                it.LabelStart = fc.RangeStart;
+                it.LabelEnd = fc.RangeEnd;
+                it.ParaStart = pStart;
+                it.ParaEnd = pEnd;
+                it.TargetRangeStart = fc.TargetRangeStart;
+                it.TargetRangeEnd = fc.TargetRangeEnd;
+                it.TargetPreview = fc.TargetPreview;
+                it.EqPrefix = fc.EqPrefix;
+                it.TargetNumbers = new List<int>(fc.TargetNumbers);
+                it.IsRangeGroup = fc.IsRangeGroup;
+                it.CanConvert = fc.CanConvert;
+                result.Add(it);
+            }
+
+            result.Sort(delegate(CitationAuditItem a, CitationAuditItem b)
+            {
+                if (a.IsSuspicious != b.IsSuspicious) return a.IsSuspicious ? -1 : 1;
+                return a.RangeStart.CompareTo(b.RangeStart);
+            });
+            return result;
+        }
+
+        public int ApplyCitationAudit(List<CitationAuditItem> items, List<ReferenceItem> refPool, string refStyle, bool track)
+        {
+            if (items == null || items.Count == 0) return 0;
+            int applied = 0;
+
+            ExecuteUndoable("应用已确认的编号与引用", track, true, delegate(dynamic doc)
+            {
+                List<CitationAuditItem> targetEdits = new List<CitationAuditItem>();
+                List<CitationAuditItem> ignoreTargets = new List<CitationAuditItem>();
+                List<CitationAuditItem> citationsToConvert = new List<CitationAuditItem>();
+
+                // STRICT CONFIRMATION GATE: Only process items explicitly confirmed by the user!
+                for (int i = 0; i < items.Count; i++)
+                {
+                    CitationAuditItem it = items[i];
+                    if (it == null || it.IsApplied || !it.IsUserConfirmed) continue;
+                    if (it.ConfirmedRole == "ignore")
+                    {
+                        if (it.LabelStart >= 0 && it.LabelEnd > it.LabelStart)
+                        {
+                            ignoreTargets.Add(it);
+                        }
+                    }
+                    else if (it.ConfirmedRole == "target")
+                    {
+                        if (it.LabelStart >= 0 && it.LabelEnd > it.LabelStart)
+                        {
+                            targetEdits.Add(it);
+                        }
+                    }
+                    else if (it.ConfirmedRole == "citation")
+                    {
+                        citationsToConvert.Add(it);
+                    }
+                }
+
+                if (ignoreTargets.Count == 0 && targetEdits.Count == 0 && citationsToConvert.Count == 0) return;
+
+                List<int[]> deltas = new List<int[]>(); // [editStart, deltaLen]
+                Dictionary<string, string> directTargetBookmarks = new Dictionary<string, string>(); // "kind:KEY" -> bmName
+
+                // Phase 1A: Mark ignored non-captions with persistent hidden bookmark
+                for (int i = 0; i < ignoreTargets.Count; i++)
+                {
+                    try
+                    {
+                        CitationAuditItem ig = ignoreTargets[i];
+                        string bn = "_WCIgnoreCap_" + ig.LabelStart;
+                        EnsureBookmarkOnRange(doc, bn, doc.Range(ig.LabelStart, ig.LabelEnd));
+                        ig.IsApplied = true;
+                        applied++;
+                    }
+                    catch { }
+                }
+
+                // Phase 1B: Confirm / rename target labels in descending order so earlier offsets stay valid
+                targetEdits.Sort(delegate(CitationAuditItem a, CitationAuditItem b)
+                {
+                    return b.LabelStart.CompareTo(a.LabelStart);
+                });
+                for (int i = 0; i < targetEdits.Count; i++)
+                {
+                    CitationAuditItem tg = targetEdits[i];
+                    try
+                    {
+                        string bmPrefix = tg.Kind == "figure" ? "Fig" : (tg.Kind == "table" ? "Tbl" : "Eq");
+                        string numKey = NormalizeObjectNumberKey(string.IsNullOrEmpty(tg.ConfirmedNumber) ? tg.OriginalNumber : tg.ConfirmedNumber);
+                        if (numKey.Length == 0) numKey = tg.OriginalNumber;
+
+                        int lblS = tg.LabelStart;
+                        int lblE = tg.LabelEnd;
+                        if (numKey != tg.OriginalNumber)
+                        {
+                            string newLabelText = tg.Kind == "figure" ? ("图 " + numKey)
+                                : (tg.Kind == "table" ? ("表 " + numKey) : ("(" + numKey + ")"));
+                            int oldLen = lblE - lblS;
+                            doc.Range(lblS, lblE).Text = newLabelText;
+                            lblE = lblS + newLabelText.Length;
+                            int diff = newLabelText.Length - oldLen;
+                            if (diff != 0) deltas.Add(new int[] { lblS, diff });
+                            tg.OriginalNumber = numKey;
+                            tg.LabelEnd = lblE;
+                            tg.RangeEnd = lblE;
+                            tg.RawText = newLabelText;
+                        }
+
+                        string bmName = ResolveCaptionBookmarkName(doc, bmPrefix, numKey, lblS, lblE);
+                        EnsureBookmarkOnRange(doc, bmName, doc.Range(lblS, lblE));
+                        tg.LinkedBookmarkName = bmName;
+                        if (numKey.Length > 0)
+                        {
+                            string mapKey = tg.Kind + ":" + numKey;
+                            if (!directTargetBookmarks.ContainsKey(mapKey))
+                            {
+                                directTargetBookmarks[mapKey] = bmName;
+                            }
+                        }
+                        tg.IsApplied = true;
+                        applied++;
+                    }
+                    catch { }
+                }
+
+                // Phase 2: Convert confirmed citations in descending RangeStart order
+                citationsToConvert.Sort(delegate(CitationAuditItem a, CitationAuditItem b)
+                {
+                    return b.RangeStart.CompareTo(a.RangeStart);
+                });
+                for (int i = 0; i < citationsToConvert.Count; i++)
+                {
+                    CitationAuditItem ct = citationsToConvert[i];
+                    try
+                    {
+                        int shift = 0;
+                        for (int d = 0; d < deltas.Count; d++)
+                        {
+                            if (deltas[d][0] < ct.RangeStart) shift += deltas[d][1];
+                        }
+                        int cs = ct.RangeStart + shift;
+                        int ce = ct.RangeEnd + shift;
+
+                        if (ct.Kind == "bib")
+                        {
+                            FakeCitationItem fc = new FakeCitationItem();
+                            fc.Kind = "bib";
+                            fc.RawText = ct.RawText;
+                            fc.RangeStart = cs;
+                            fc.RangeEnd = ce;
+                            fc.IsRangeGroup = ct.IsRangeGroup;
+                            fc.TargetNumbers = new List<int>(ct.TargetNumbers ?? new List<int>());
+                            List<int> parsedNums;
+                            bool isRg;
+                            if (ParseFakeBibCitationSpec(ct.ConfirmedNumber, out parsedNums, out isRg))
+                            {
+                                fc.TargetNumbers = parsedNums;
+                                fc.IsRangeGroup = isRg;
+                            }
+                            if (fc.TargetNumbers.Count == 0) continue;
+                            ConvertFakeCitationCore(doc, fc, refPool, refStyle);
+                            ct.IsApplied = true;
+                            applied++;
+                            continue;
+                        }
+
+                        string targetKey = NormalizeObjectNumberKey(string.IsNullOrEmpty(ct.ConfirmedNumber) ? ct.OriginalNumber : ct.ConfirmedNumber);
+                        if (targetKey.Length == 0) continue;
+
+                        // Check direct target bookmark map first (supports manually captured/renamed targets!)
+                        string bmName = "";
+                        Dictionary<string, string> kindMap = new Dictionary<string, string>();
+                        string kindPrefix = ct.Kind + ":";
+                        foreach (KeyValuePair<string, string> kv in directTargetBookmarks)
+                        {
+                            if (kv.Key.StartsWith(kindPrefix))
+                            {
+                                kindMap[kv.Key.Substring(kindPrefix.Length)] = kv.Value;
+                            }
+                        }
+                        string resolvedBm;
+                        string resolvedKey;
+                        bool viaSub;
+                        if (TryResolveTargetObject(targetKey, kindMap, out resolvedBm, out resolvedKey, out viaSub))
+                        {
+                            bmName = resolvedBm;
+                        }
+
+                        if (!string.IsNullOrEmpty(bmName))
+                        {
+                            if (ct.Kind == "equation")
+                            {
+                                string eqPrefix = ct.EqPrefix ?? "";
+                                if (eqPrefix.Length == 0)
+                                {
+                                    doc.Range(cs, ce).Delete();
+                                    InsertRefFieldAtRange(doc, doc.Range(cs, cs), bmName, false);
+                                }
+                                else
+                                {
+                                    dynamic targetR = doc.Range(cs, ce);
+                                    targetR.Text = eqPrefix;
+                                    int refPos = Convert.ToInt32(targetR.End);
+                                    InsertRefFieldAtRange(doc, doc.Range(refPos, refPos), bmName, false);
+                                }
+                            }
+                            else
+                            {
+                                dynamic targetR = doc.Range(cs, ce);
+                                targetR.Text = "";
+                                InsertRefFieldAtRange(doc, doc.Range(cs, cs), bmName, false);
+                            }
+                            ct.IsApplied = true;
+                            applied++;
+                        }
+                        else
+                        {
+                            FakeCitationItem fc = new FakeCitationItem();
+                            fc.Kind = ct.Kind;
+                            fc.RawText = ct.RawText;
+                            fc.RangeStart = cs;
+                            fc.RangeEnd = ce;
+                            fc.TargetKey = targetKey;
+                            fc.EqPrefix = string.IsNullOrEmpty(ct.EqPrefix) ? "式" : ct.EqPrefix;
+                            ConvertFakeCitationCore(doc, fc, refPool, refStyle);
+                            ct.IsApplied = true;
+                            applied++;
+                        }
+                    }
+                    catch { }
+                }
+
+                UpdateRefFieldsInternal(doc);
+            });
+            return applied;
+        }
+
+        public int ConvertFakeCitationItem(FakeCitationItem item, List<ReferenceItem> refPool, string refStyle, bool track)
+        {
+            if (item == null) throw new InvalidOperationException("未选择伪引用条目。");
+            int delta = 0;
+            ExecuteUndoable("转换伪引用 " + item.RawText, track, delegate(dynamic doc)
+            {
+                int beforeEnd = Convert.ToInt32(doc.Content.End);
+                ConvertFakeCitationCore(doc, item, refPool, refStyle);
+                UpdateRefFieldsInternal(doc);
+                int afterEnd = Convert.ToInt32(doc.Content.End);
+                delta = afterEnd - beforeEnd;
+            });
+            return delta;
+        }
+
+        public int ConvertFakeCitationsBatch(List<FakeCitationItem> items, List<ReferenceItem> refPool, string refStyle, bool track)
+        {
+            if (items == null || items.Count == 0) return 0;
+            List<FakeCitationItem> todo = new List<FakeCitationItem>();
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (items[i] != null && items[i].CanConvert && !items[i].IsConverted && !items[i].IsIgnored)
+                {
+                    todo.Add(items[i]);
+                }
+            }
+            if (todo.Count == 0) return 0;
+
+            // Process strictly right-to-left so earlier offsets stay untouched
+            todo.Sort(delegate(FakeCitationItem a, FakeCitationItem b) { return b.RangeStart.CompareTo(a.RangeStart); });
+
+            int count = 0;
+            ExecuteUndoable("批量转换伪引用", track, true, delegate(dynamic doc)
+            {
+                for (int i = 0; i < todo.Count; i++)
+                {
+                    ConvertFakeCitationCore(doc, todo[i], refPool, refStyle);
+                    count++;
+                }
+                UpdateRefFieldsInternal(doc);
+            });
+            return count;
         }
 
         private void SyncBibliographyInternal(dynamic doc, List<ReferenceItem> allItems, string style)

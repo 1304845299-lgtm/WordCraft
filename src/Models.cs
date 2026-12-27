@@ -221,6 +221,7 @@ namespace WordCraft
         public string Pages { get; set; }
         public string EntryType { get; set; } // "J", "C", "M", "EB/OL"
         public string RawText { get; set; }
+        public bool IsUserAdded { get; set; }
 
         public ReferenceItem()
         {
@@ -235,6 +236,7 @@ namespace WordCraft
             Pages = "";
             EntryType = "J";
             RawText = "";
+            IsUserAdded = false;
         }
     }
 
@@ -267,6 +269,20 @@ namespace WordCraft
             Caption = "三线表标题";
             Headers = new string[0];
             Rows = new List<string[]>();
+        }
+    }
+
+    public class DocumentAssetDrafts
+    {
+        public List<ReferenceItem> ReferenceDrafts { get; set; }
+        public List<ImageAssetItem> Images { get; set; }
+        public List<TableAssetItem> Tables { get; set; }
+
+        public DocumentAssetDrafts()
+        {
+            ReferenceDrafts = new List<ReferenceItem>();
+            Images = new List<ImageAssetItem>();
+            Tables = new List<TableAssetItem>();
         }
     }
 
@@ -440,6 +456,116 @@ namespace WordCraft
             LogoFilePath = "";
             LogoHeightCm = 1.0;
             LogoPosition = "left";
+        }
+    }
+
+    public class FakeCitationItem
+    {
+        public string Kind { get; set; } // "bib" | "figure" | "table" | "equation"
+        public string RawText { get; set; }
+        public string ContextPreview { get; set; }
+        public int RangeStart { get; set; }
+        public int RangeEnd { get; set; }
+        public List<int> TargetNumbers { get; set; }
+        public bool IsRangeGroup { get; set; }
+        public string TargetKey { get; set; }
+        public string EqPrefix { get; set; } // "式" or "公式"
+        public bool CanConvert { get; set; }
+        public string TargetPreview { get; set; }
+        public int TargetRangeStart { get; set; }
+        public int TargetRangeEnd { get; set; }
+        public bool IsConverted { get; set; }
+        public bool IsIgnored { get; set; }
+
+        public FakeCitationItem()
+        {
+            Kind = "bib";
+            RawText = "";
+            ContextPreview = "";
+            RangeStart = 0;
+            RangeEnd = 0;
+            TargetNumbers = new List<int>();
+            IsRangeGroup = false;
+            TargetKey = "";
+            EqPrefix = "式";
+            CanConvert = false;
+            TargetPreview = "";
+            TargetRangeStart = -1;
+            TargetRangeEnd = -1;
+            IsConverted = false;
+            IsIgnored = false;
+        }
+    }
+
+    public class CitationAuditItem
+    {
+        public string Kind { get; set; } // "figure" | "table" | "equation" | "bib"
+        public string DetectedRole { get; set; } // "target" | "citation"
+        public string ConfirmedRole { get; set; } // "target" | "citation" | "ignore"
+        public bool IsSuspicious { get; set; }
+        public string SuspiciousReason { get; set; }
+        public string RawText { get; set; }
+        public string OriginalNumber { get; set; }
+        public string ConfirmedNumber { get; set; }
+        public string ContextPreview { get; set; }
+        public string FullParagraphText { get; set; }
+        public int RangeStart { get; set; }
+        public int RangeEnd { get; set; }
+        public int LabelStart { get; set; }
+        public int LabelEnd { get; set; }
+        public int ParaStart { get; set; }
+        public int ParaEnd { get; set; }
+        public int TargetRangeStart { get; set; }
+        public int TargetRangeEnd { get; set; }
+        public string TargetPreview { get; set; }
+        public string EqPrefix { get; set; }
+        public List<int> TargetNumbers { get; set; }
+        public bool IsRangeGroup { get; set; }
+        public bool CanConvert { get; set; }
+        public bool IsApplied { get; set; }
+        public bool IsUserConfirmed { get; set; }
+        public bool IsManual { get; set; }
+        public string LinkedBookmarkName { get; set; }
+
+        public CitationAuditItem()
+        {
+            Kind = "figure";
+            DetectedRole = "citation";
+            ConfirmedRole = "citation";
+            IsSuspicious = false;
+            SuspiciousReason = "";
+            RawText = "";
+            OriginalNumber = "";
+            ConfirmedNumber = "";
+            ContextPreview = "";
+            FullParagraphText = "";
+            RangeStart = 0;
+            RangeEnd = 0;
+            LabelStart = -1;
+            LabelEnd = -1;
+            ParaStart = -1;
+            ParaEnd = -1;
+            TargetRangeStart = -1;
+            TargetRangeEnd = -1;
+            TargetPreview = "";
+            EqPrefix = "式";
+            TargetNumbers = new List<int>();
+            IsRangeGroup = false;
+            CanConvert = false;
+            IsApplied = false;
+            IsUserConfirmed = false;
+            IsManual = false;
+            LinkedBookmarkName = "";
+        }
+    }
+
+    public class UserSettings
+    {
+        public bool AutoCitationAuditEnabled { get; set; }
+
+        public UserSettings()
+        {
+            AutoCitationAuditEnabled = false;
         }
     }
 }

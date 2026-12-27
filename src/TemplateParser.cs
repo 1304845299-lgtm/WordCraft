@@ -430,6 +430,187 @@ namespace WordCraft
             File.WriteAllText(file, ser.Serialize(items ?? new List<ReferenceItem>()), System.Text.Encoding.UTF8);
         }
 
+        public static bool IsPersistableDocumentKey(string docKey)
+        {
+            if (string.IsNullOrEmpty(docKey)) return false;
+            string trimmed = docKey.Trim();
+            if (trimmed.Length == 0) return false;
+            return trimmed.IndexOf('\\') >= 0 || trimmed.IndexOf('/') >= 0;
+        }
+
+        private static string ComputeDocKeyHash(string docKey)
+        {
+            string norm = docKey.Trim().ToLowerInvariant();
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(norm);
+            byte[] hash;
+            using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+            {
+                hash = sha.ComputeHash(bytes);
+            }
+            System.Text.StringBuilder sb = new System.Text.StringBuilder(16);
+            for (int i = 0; i < 8; i++)
+            {
+                sb.Append(hash[i].ToString("x2"));
+            }
+            return sb.ToString();
+        }
+
+        public static string GetDocumentRefFilePath(string docKey)
+        {
+            if (!IsPersistableDocumentKey(docKey)) return "";
+            return Path.Combine(GetDataDir(), "refs_" + ComputeDocKeyHash(docKey) + ".json");
+        }
+
+        public static string GetDocumentAssetFilePath(string docKey)
+        {
+            if (!IsPersistableDocumentKey(docKey)) return "";
+            return Path.Combine(GetDataDir(), "assets_" + ComputeDocKeyHash(docKey) + ".json");
+        }
+
+        public static DocumentAssetDrafts LoadAssetDraftsForDocument(string docKey)
+        {
+            DocumentAssetDrafts empty = new DocumentAssetDrafts();
+            string file = GetDocumentAssetFilePath(docKey);
+            if (string.IsNullOrEmpty(file)) return empty;
+
+            if (File.Exists(file))
+            {
+                try
+                {
+                    string json = File.ReadAllText(file, System.Text.Encoding.UTF8);
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    DocumentAssetDrafts loaded = ser.Deserialize<DocumentAssetDrafts>(json);
+                    if (loaded == null) return empty;
+                    if (loaded.ReferenceDrafts == null) loaded.ReferenceDrafts = new List<ReferenceItem>();
+                    if (loaded.Images == null) loaded.Images = new List<ImageAssetItem>();
+                    if (loaded.Tables == null) loaded.Tables = new List<TableAssetItem>();
+                    for (int i = 0; i < loaded.ReferenceDrafts.Count; i++)
+                    {
+                        ReferenceItem r = loaded.ReferenceDrafts[i];
+                        if (r == null) continue;
+                        if (string.IsNullOrEmpty(r.Id)) r.Id = Guid.NewGuid().ToString("N");
+                        r.IsUserAdded = true;
+                    }
+                    for (int i = 0; i < loaded.Images.Count; i++)
+                    {
+                        if (loaded.Images[i] != null && string.IsNullOrEmpty(loaded.Images[i].Id))
+                            loaded.Images[i].Id = Guid.NewGuid().ToString("N");
+                    }
+                    for (int i = 0; i < loaded.Tables.Count; i++)
+                    {
+                        if (loaded.Tables[i] != null && string.IsNullOrEmpty(loaded.Tables[i].Id))
+                            loaded.Tables[i].Id = Guid.NewGuid().ToString("N");
+                        if (loaded.Tables[i] != null && loaded.Tables[i].Headers == null)
+                            loaded.Tables[i].Headers = new string[0];
+                        if (loaded.Tables[i] != null && loaded.Tables[i].Rows == null)
+                            loaded.Tables[i].Rows = new List<string[]>();
+                    }
+                    return loaded;
+                }
+                catch
+                {
+                    return empty;
+                }
+            }
+
+            // Fallback migration from legacy per-document refs_<hash>.json
+            List<ReferenceItem> legacyRefs = LoadReferencesForDocument(docKey);
+            if (legacyRefs.Count > 0)
+            {
+                for (int i = 0; i < legacyRefs.Count; i++) legacyRefs[i].IsUserAdded = true;
+                empty.ReferenceDrafts = legacyRefs;
+            }
+            return empty;
+        }
+
+        public static void SaveAssetDraftsForDocument(string docKey, DocumentAssetDrafts drafts)
+        {
+            string file = GetDocumentAssetFilePath(docKey);
+            if (string.IsNullOrEmpty(file)) return;
+            string legacyFile = GetDocumentRefFilePath(docKey);
+
+            int refCount = (drafts != null && drafts.ReferenceDrafts != null) ? drafts.ReferenceDrafts.Count : 0;
+            int imgCount = (drafts != null && drafts.Images != null) ? drafts.Images.Count : 0;
+            int tblCount = (drafts != null && drafts.Tables != null) ? drafts.Tables.Count : 0;
+
+            if (refCount == 0 && imgCount == 0 && tblCount == 0)
+            {
+                try { if (File.Exists(file)) File.Delete(file); } catch { }
+                try { if (!string.IsNullOrEmpty(legacyFile) && File.Exists(legacyFile)) File.Delete(legacyFile); } catch { }
+                return;
+            }
+
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            File.WriteAllText(file, ser.Serialize(drafts), System.Text.Encoding.UTF8);
+            try { if (!string.IsNullOrEmpty(legacyFile) && File.Exists(legacyFile)) File.Delete(legacyFile); } catch { }
+        }
+
+        public static UserSettings LoadUserSettings()
+        {
+            string file = Path.Combine(GetDataDir(), "settings.json");
+            if (!File.Exists(file)) return new UserSettings();
+            try
+            {
+                string json = File.ReadAllText(file, System.Text.Encoding.UTF8);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                UserSettings res = ser.Deserialize<UserSettings>(json);
+                return res ?? new UserSettings();
+            }
+            catch
+            {
+                return new UserSettings();
+            }
+        }
+
+        public static void SaveUserSettings(UserSettings settings)
+        {
+            try
+            {
+                string file = Path.Combine(GetDataDir(), "settings.json");
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                File.WriteAllText(file, ser.Serialize(settings ?? new UserSettings()), System.Text.Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        public static List<ReferenceItem> LoadReferencesForDocument(string docKey)
+        {
+            string file = GetDocumentRefFilePath(docKey);
+            if (string.IsNullOrEmpty(file) || !File.Exists(file)) return new List<ReferenceItem>();
+            try
+            {
+                string json = File.ReadAllText(file, System.Text.Encoding.UTF8);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                List<ReferenceItem> res = ser.Deserialize<List<ReferenceItem>>(json);
+                if (res == null) return new List<ReferenceItem>();
+                for (int i = 0; i < res.Count; i++)
+                {
+                    if (res[i] != null && string.IsNullOrEmpty(res[i].Id))
+                    {
+                        res[i].Id = Guid.NewGuid().ToString("N");
+                    }
+                }
+                return res;
+            }
+            catch
+            {
+                return new List<ReferenceItem>();
+            }
+        }
+
+        public static void SaveReferencesForDocument(string docKey, List<ReferenceItem> items)
+        {
+            string file = GetDocumentRefFilePath(docKey);
+            if (string.IsNullOrEmpty(file)) return;
+            if (items == null || items.Count == 0)
+            {
+                try { if (File.Exists(file)) File.Delete(file); } catch { }
+                return;
+            }
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            File.WriteAllText(file, ser.Serialize(items), System.Text.Encoding.UTF8);
+        }
+
         public static List<TocTemplateSpec> GetBuiltInTocTemplates()
         {
             List<TocTemplateSpec> list = new List<TocTemplateSpec>();

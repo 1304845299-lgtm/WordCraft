@@ -40,9 +40,12 @@ namespace WordCraft
 
         // Navigation (fixed pill grid — NEVER reorders or jumps rows!)
         private Button[] _navBtns;
+        private Grid _viewsHost;
         private UIElement[] _navViews;
         private Button[] _assetSubBtns;
         private UIElement[] _assetSubViews;
+        private UserSettings _settings;
+        private string _lastAssetsScannedDocKey = "";
 
         // Header / inspector / diagnostics
         private ToggleButton _trackToggle;
@@ -142,10 +145,19 @@ namespace WordCraft
         private ComboBox _cbTemplates;
         private TextBlock _tplPreviewText;
         private DocumentTemplate _activeTemplate;
+        private Border _fakeCiteBannerCard;
+        private TextBlock _fakeCiteBannerTitle;
+        private TextBlock _fakeCiteBannerDesc;
+        private CheckBox _chkBetaAutoAudit;
+        private Button _btnOpenFakeCiteFromBanner;
+        private Button _btnRescanFakeBanner;
+        private List<CitationAuditItem> _cachedAuditItems = new List<CitationAuditItem>();
 
         // Asset pool controls
         private List<ReferenceItem> _references;
         private string _lastScannedBibDocKey = "";
+        private string _lastAutoScannedDocKey = "";
+        private CitationAuditWindow _auditWindow;
         private List<ImageAssetItem> _images;
         private List<TableAssetItem> _tables;
         private TextBox _tbDoi;
@@ -154,11 +166,13 @@ namespace WordCraft
         private StackPanel _refListPanel;
         private StackPanel _imgPoolPanel;
         private ComboBox _cbFigCaptionAlign;
+        private CheckBox _chkNormFigFmt;
         private StackPanel _docFigListPanel;
         private TextBox _tbTableCaption;
         private TextBox _tbTableCsv;
         private ComboBox _cbTblCaptionAlign;
         private ComboBox _cbTblHeaderAlign;
+        private CheckBox _chkNormTblFmt;
         private TextBox _tbNewTblRows;
         private TextBox _tbNewTblCols;
         private CheckBox _chkNewTblWithCaption;
@@ -173,6 +187,7 @@ namespace WordCraft
         private Button[] _eqPadBtns;
         private UIElement[] _eqPadViews;
         private ComboBox _cbEqRefFormat;
+        private CheckBox _chkNormEqFmt;
         private StackPanel _docEqListPanel;
 
         // Modern palette
@@ -194,7 +209,8 @@ namespace WordCraft
             _templates.AddRange(TemplateParser.LoadCustomTemplates());
             _activeTemplate = _templates[0];
             _customStyles = TemplateParser.LoadCustomStyles();
-            _references = TemplateParser.LoadReferences();
+            _settings = TemplateParser.LoadUserSettings();
+            _references = new List<ReferenceItem>();
             _images = new List<ImageAssetItem>();
             _tables = new List<TableAssetItem>();
 
@@ -207,15 +223,11 @@ namespace WordCraft
 
             Content = BuildRootLayout();
             SelectMainTab(0);
-            SelectAssetSubTab(0);
-            RefreshCustomStylesUi();
             RefreshTemplatesDropdown();
-            RefreshRefListUi();
-            RefreshImagePoolUi();
-            RefreshTablePoolUi();
+            UpdateFakeCitationBanner(new List<CitationAuditItem>());
 
             _timer = new DispatcherTimer();
-            _timer.Interval = TimeSpan.FromMilliseconds(650);
+            _timer.Interval = TimeSpan.FromMilliseconds(800);
             _timer.Tick += delegate { PollWordSelection(false); };
 
             _indentDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
@@ -243,7 +255,15 @@ namespace WordCraft
                 try { _word.ApplySelectedImageWidthCm(_nsImgWidth.Slider.Value, true); } catch { }
             };
 
-            Loaded += delegate { _timer.Start(); PollWordSelection(true); };
+            Loaded += delegate
+            {
+                _timer.Start();
+                PollWordSelection(true);
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, (Action)delegate
+                {
+                    AutoScanActiveDocumentIfNeeded(true);
+                });
+            };
             Unloaded += delegate
             {
                 _timer.Stop();
@@ -274,19 +294,13 @@ namespace WordCraft
             Grid.SetRow(navBar, 2);
             root.Children.Add(navBar);
 
-            Grid viewsHost = new Grid { Margin = new Thickness(8, 4, 8, 4) };
-            _navViews = new UIElement[]
-            {
-                WrapScroll(BuildTemplateTab()),
-                WrapScroll(BuildNavTab()),
-                BuildAssetsTab(),
-                WrapScroll(BuildRefineAndParagraphTab()),
-                WrapScroll(BuildCoverAndHeaderTab()),
-                WrapScroll(BuildFinalizeTab())
-            };
-            for (int i = 0; i < _navViews.Length; i++) viewsHost.Children.Add(_navViews[i]);
-            Grid.SetRow(viewsHost, 3);
-            root.Children.Add(viewsHost);
+            _viewsHost = new Grid { Margin = new Thickness(8, 4, 8, 4) };
+            // Lazy tab construction: build ONLY Tab 0 on startup to eliminate Word launch lag!
+            _navViews = new UIElement[6];
+            _navViews[0] = WrapScroll(BuildTemplateTab());
+            _viewsHost.Children.Add(_navViews[0]);
+            Grid.SetRow(_viewsHost, 3);
+            root.Children.Add(_viewsHost);
 
             Border footer = new Border
             {
@@ -343,7 +357,7 @@ namespace WordCraft
             StackPanel titleStack = new StackPanel();
             titleStack.Children.Add(new TextBlock
             {
-                Text = "WordCraft 智排工作台 v1.2.0",
+                Text = "WordCraft 智排工作台 v2.0.0",
                 FontSize = 14,
                 FontWeight = FontWeights.Bold,
                 Foreground = Brushes.White
@@ -467,16 +481,49 @@ namespace WordCraft
             return shell;
         }
 
+        private void EnsureTabBuilt(int index)
+        {
+            if (_navViews == null || index < 0 || index >= _navViews.Length || _navViews[index] != null) return;
+            UIElement view = null;
+            if (index == 0) view = WrapScroll(BuildTemplateTab());
+            else if (index == 1) view = WrapScroll(BuildNavTab());
+            else if (index == 2)
+            {
+                view = BuildAssetsTab();
+                SelectAssetSubTab(0);
+                RefreshRefListUi();
+                RefreshImagePoolUi();
+                RefreshTablePoolUi();
+            }
+            else if (index == 3)
+            {
+                view = WrapScroll(BuildRefineAndParagraphTab());
+                RefreshCustomStylesUi();
+            }
+            else if (index == 4) view = WrapScroll(BuildCoverAndHeaderTab());
+            else if (index == 5) view = WrapScroll(BuildFinalizeTab());
+
+            if (view != null)
+            {
+                _navViews[index] = view;
+                if (_viewsHost != null) _viewsHost.Children.Add(view);
+            }
+        }
+
         private void SelectMainTab(int index)
         {
+            EnsureTabBuilt(index);
             for (int i = 0; i < _navBtns.Length; i++)
             {
                 _navBtns[i].Style = (Style)Resources[i == index ? "NavTabBtnActiveStyle" : "NavTabBtnStyle"];
-                _navViews[i].Visibility = (i == index) ? Visibility.Visible : Visibility.Collapsed;
+                if (_navViews[i] != null)
+                {
+                    _navViews[i].Visibility = (i == index) ? Visibility.Visible : Visibility.Collapsed;
+                }
             }
-            if (index == 1) RefreshNavigatorOutline();
             if (index == 1)
             {
+                RefreshNavigatorOutline();
                 PollWordSelection(true);
             }
             if (index == 2)
@@ -484,10 +531,18 @@ namespace WordCraft
                 try
                 {
                     string docKey = _word.GetActiveDocumentKey();
-                    if (docKey.Length > 0 && docKey != _lastScannedBibDocKey)
+                    if (docKey.Length > 0 && docKey != _lastAssetsScannedDocKey)
                     {
+                        _lastAssetsScannedDocKey = docKey;
                         _lastScannedBibDocKey = docKey;
-                        ImportReferencesFromActiveDoc(false);
+                        RefreshDocumentObjectScansSilent();
+                        RefreshEquationScans(false);
+                        SyncPendingPoolsForActiveDoc();
+                        SyncReferencesForActiveDoc(false);
+                    }
+                    else if (docKey.Length > 0 && docKey != _lastScannedBibDocKey)
+                    {
+                        SyncReferencesForActiveDoc(false);
                     }
                 }
                 catch { }
@@ -1321,6 +1376,93 @@ namespace WordCraft
         private UIElement BuildTemplateTab()
         {
             StackPanel sp = new StackPanel { Margin = new Thickness(0, 3, 2, 8) };
+
+            // Citation & Reference Audit [Beta] Card — distinct slate/indigo palette so top amber paragraph _diagBanner always coexists clearly!
+            _fakeCiteBannerCard = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(248, 250, 252)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(203, 213, 225)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+            StackPanel fcStack = new StackPanel();
+            DockPanel fcHead = new DockPanel { Margin = new Thickness(0, 0, 0, 3) };
+            Border betaBadge = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(224, 231, 255)),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1, 5, 1),
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = "Beta", FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(67, 56, 202)) }
+            };
+            DockPanel.SetDock(betaBadge, Dock.Left);
+            fcHead.Children.Add(betaBadge);
+
+            _chkBetaAutoAudit = new CheckBox
+            {
+                Content = "自动识别引用",
+                IsChecked = _settings != null && _settings.AutoCitationAuditEnabled,
+                FontSize = 10.5,
+                Foreground = MutedBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0),
+                ToolTip = "默认关闭以加快 Word 启动速度；开启后打开/切换文档时自动扫描引用关系"
+            };
+            _chkBetaAutoAudit.Click += delegate
+            {
+                if (_settings == null) _settings = new UserSettings();
+                _settings.AutoCitationAuditEnabled = _chkBetaAutoAudit.IsChecked == true;
+                TemplateParser.SaveUserSettings(_settings);
+                if (_settings.AutoCitationAuditEnabled)
+                {
+                    RefreshAutoFakeCitationCheck(true);
+                }
+                else
+                {
+                    UpdateFakeCitationBanner(new List<CitationAuditItem>());
+                    SetStatus("已关闭自动识别引用关系（Beta），重启 Word 更流畅");
+                }
+            };
+            DockPanel.SetDock(_chkBetaAutoAudit, Dock.Right);
+            fcHead.Children.Add(_chkBetaAutoAudit);
+
+            _fakeCiteBannerTitle = new TextBlock
+            {
+                Text = "引用关系识别（默认关闭）",
+                FontSize = 11.2,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = TextBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            fcHead.Children.Add(_fakeCiteBannerTitle);
+            fcStack.Children.Add(fcHead);
+
+            _fakeCiteBannerDesc = new TextBlock
+            {
+                Text = "默认关闭以保持启动流畅。如需在套模板/改号前核对引用与题注，可点击下方手动打开工作台。",
+                FontSize = 10.2,
+                Foreground = MutedBrush,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 1, 0, 6)
+            };
+            StackPanel fcBtns = new StackPanel { Orientation = Orientation.Horizontal };
+            _btnOpenFakeCiteFromBanner = StyledButton("打开核对工作台 (Beta)", "SecondaryBtnStyle", delegate { OpenFakeCitationWindow(false); });
+            _btnOpenFakeCiteFromBanner.Margin = new Thickness(0, 0, 6, 0);
+            _btnOpenFakeCiteFromBanner.VerticalAlignment = VerticalAlignment.Center;
+            fcBtns.Children.Add(_btnOpenFakeCiteFromBanner);
+            _btnRescanFakeBanner = StyledButton("手动扫描", "SecondaryBtnStyle", delegate { RefreshAutoFakeCitationCheck(true); });
+            _btnRescanFakeBanner.Margin = new Thickness(0);
+            _btnRescanFakeBanner.VerticalAlignment = VerticalAlignment.Center;
+            fcBtns.Children.Add(_btnRescanFakeBanner);
+            fcStack.Children.Add(_fakeCiteBannerDesc);
+            fcStack.Children.Add(fcBtns);
+            _fakeCiteBannerCard.Child = fcStack;
+            sp.Children.Add(_fakeCiteBannerCard);
+
             StackPanel card = new StackPanel();
             card.Children.Add(SectionTitle("第 1 步：导入或选择文档模板"));
             WrapPanel actions = new WrapPanel { Margin = new Thickness(0, 2, 0, 6) };
@@ -1468,11 +1610,12 @@ namespace WordCraft
                 string raw = _tbRefRaw.Text.Trim();
                 if (raw.Length == 0) { SetStatus("请先粘贴 BibTeX 或参考文献文本"); return; }
                 List<ReferenceItem> parsed = raw.Contains("@") ? ChineseTypography.ParseBibTeX(raw) : ChineseTypography.ParsePlainReferenceLines(raw);
+                for (int i = 0; i < parsed.Count; i++) parsed[i].IsUserAdded = true;
                 _references.AddRange(parsed);
-                PersistReferences();
+                PersistAssetDraftsForActiveDoc();
                 _tbRefRaw.Text = "";
                 RefreshRefListUi();
-                SetStatus("已加入并保存 " + parsed.Count + " 条参考文献");
+                SetStatus("已加入本文档文献池 " + parsed.Count + " 条参考文献");
             });
             btnParseRef.Margin = new Thickness(0, 0, 4, 0);
             btnParseRef.VerticalAlignment = VerticalAlignment.Center;
@@ -1481,11 +1624,11 @@ namespace WordCraft
             refTab.Children.Add(WrapCard(refAdd));
 
             StackPanel refPool = new StackPanel();
-            refPool.Children.Add(SectionTitle("待插文献池（自动本地保存）"));
+            refPool.Children.Add(SectionTitle("当前文档文献池（按文档独立识别）"));
             WrapPanel refActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
             refActions.Children.Add(StyledButton("扫描文档文献", "PrimaryBtnStyle", delegate
             {
-                RunAction("扫描文档文献", delegate { ImportReferencesFromActiveDoc(true); });
+                RunAction("扫描文档文献", delegate { SyncReferencesForActiveDoc(true); });
             }));
             refActions.Children.Add(StyledButton("更新文末列表", "SecondaryBtnStyle", delegate
             {
@@ -1499,10 +1642,11 @@ namespace WordCraft
             {
                 if (_references.Count == 0) { SetStatus("文献池已为空"); return; }
                 _references.Clear();
-                PersistReferences();
+                PersistAssetDraftsForActiveDoc();
                 RefreshRefListUi();
-                SetStatus("已清空本地文献库");
+                SetStatus("已清空当前文档文献池");
             }));
+            refActions.Children.Add(StyledButton("扫描伪引用", "PrimaryBtnStyle", delegate { OpenFakeCitationWindow(); }));
             refPool.Children.Add(refActions);
             _refListPanel = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
             refPool.Children.Add(_refListPanel);
@@ -1575,7 +1719,7 @@ namespace WordCraft
             imgTab.Children.Add(_imageRulerCard);
 
             StackPanel imgAdd = new StackPanel();
-            imgAdd.Children.Add(SectionTitle("待插图片池（鼠标点正文后快捷插入）"));
+            imgAdd.Children.Add(SectionTitle("待插图片池（按文档独立保存）"));
             imgAdd.Children.Add(StyledButton("+ 添加本地图片（可多选）", "PrimaryBtnStyle", delegate
             {
                 OpenFileDialog dlg = new OpenFileDialog { Multiselect = true, Filter = "图片 (*.png;*.jpg;*.jpeg;*.bmp;*.webp)|*.png;*.jpg;*.jpeg;*.bmp;*.webp" };
@@ -1585,8 +1729,9 @@ namespace WordCraft
                     {
                         _images.Add(new ImageAssetItem { FilePath = fp, Caption = Path.GetFileNameWithoutExtension(fp), WidthCm = 14.0 });
                     }
+                    PersistAssetDraftsForActiveDoc();
                     RefreshImagePoolUi();
-                    SetStatus("已添加 " + dlg.FileNames.Length + " 张图片");
+                    SetStatus("已添加 " + dlg.FileNames.Length + " 张图片（已绑定当前文档）");
                 }
             }));
             StackPanel figAlignRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
@@ -1617,9 +1762,10 @@ namespace WordCraft
             {
                 RunAction("重排图编号", delegate
                 {
-                    int n = _word.RenumberAllCaptions("figure", _trackToggle.IsChecked == true);
+                    bool norm = _chkNormFigFmt == null || _chkNormFigFmt.IsChecked == true;
+                    int n = _word.RenumberAllCaptions("figure", norm, _trackToggle.IsChecked == true);
                     RefreshDocumentObjectScansSilent();
-                    SetStatus("已重排 " + n + " 个图编号并更新全部交叉引用");
+                    SetStatus("已重排 " + n + " 个图编号" + (norm ? "、统一居中规范格式" : "") + "并更新全部交叉引用");
                 });
             });
             btnRenFig.Margin = new Thickness(0, 0, 4, 0);
@@ -1633,6 +1779,8 @@ namespace WordCraft
             fsh.Children.Add(figBtns);
             fsh.Children.Add(SectionTitle("文档已有图（插引用 / 定位）"));
             figScan.Children.Add(fsh);
+            _chkNormFigFmt = new CheckBox { Content = "重排/调整从属时统一图名与图片居中规范格式", IsChecked = true, FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 4, 0, 2) };
+            figScan.Children.Add(_chkNormFigFmt);
             _docFigListPanel = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
             figScan.Children.Add(_docFigListPanel);
             imgTab.Children.Add(WrapCard(figScan));
@@ -1642,7 +1790,7 @@ namespace WordCraft
 
             // Card 1 (TOP): Excel / CSV Table Pool (supports both Normal Table and Three-Line Table)
             StackPanel tblAdd = new StackPanel();
-            tblAdd.Children.Add(SectionTitle("Excel / CSV 表格池（支持普通表 / 三线表）"));
+            tblAdd.Children.Add(SectionTitle("Excel / CSV 表格池（按文档独立保存）"));
             _tbTableCaption = new TextBox { Margin = new Thickness(0, 2, 0, 4), Text = "实验结果对比" };
             tblAdd.Children.Add(_tbTableCaption);
             _tbTableCsv = new TextBox
@@ -1658,8 +1806,9 @@ namespace WordCraft
                 TableAssetItem item = ParseTableCsv(_tbTableCaption.Text, _tbTableCsv.Text);
                 if (item == null) { SetStatus("表格数据不能为空"); return; }
                 _tables.Add(item);
+                PersistAssetDraftsForActiveDoc();
                 RefreshTablePoolUi();
-                SetStatus("已加入表格「" + item.Caption + "」");
+                SetStatus("已加入表格「" + item.Caption + "」（已绑定当前文档）");
             }));
             _tablePoolPanel = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
             tblAdd.Children.Add(_tablePoolPanel);
@@ -1673,9 +1822,10 @@ namespace WordCraft
             {
                 RunAction("重排表编号", delegate
                 {
-                    int n = _word.RenumberAllCaptions("table", _trackToggle.IsChecked == true);
+                    bool norm = _chkNormTblFmt == null || _chkNormTblFmt.IsChecked == true;
+                    int n = _word.RenumberAllCaptions("table", norm, _trackToggle.IsChecked == true);
                     RefreshDocumentObjectScansSilent();
-                    SetStatus("已重排 " + n + " 个表编号并更新全部交叉引用");
+                    SetStatus("已重排 " + n + " 个表编号" + (norm ? "、统一居中规范格式" : "") + "并更新全部交叉引用");
                 });
             });
             btnRenTbl.Margin = new Thickness(0, 0, 4, 0);
@@ -1689,6 +1839,8 @@ namespace WordCraft
             tsh.Children.Add(tblHeaderBtns);
             tsh.Children.Add(SectionTitle("文档已有表（插引用 / 定位）"));
             tblScan.Children.Add(tsh);
+            _chkNormTblFmt = new CheckBox { Content = "重排/调整从属/补表题时统一表题与表格居中规范格式", IsChecked = true, FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 4, 0, 2) };
+            tblScan.Children.Add(_chkNormTblFmt);
             _docTableListPanel = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
             tblScan.Children.Add(_docTableListPanel);
             tblTab.Children.Add(WrapCard(tblScan));
@@ -2085,9 +2237,10 @@ namespace WordCraft
             {
                 RunAction("重排公式编号", delegate
                 {
-                    int n = _word.RenumberAllEquations(_trackToggle.IsChecked == true);
+                    bool norm = _chkNormEqFmt == null || _chkNormEqFmt.IsChecked == true;
+                    int n = _word.RenumberAllEquations(norm, _trackToggle.IsChecked == true);
                     RefreshEquationScans(false);
-                    SetStatus("已重排 " + n + " 个公式编号并更新全部交叉引用");
+                    SetStatus("已重排 " + n + " 个公式编号" + (norm ? "、统一居中与右编号格式" : "") + "并更新全部交叉引用");
                 });
             });
             btnRenEq.Margin = new Thickness(0, 0, 4, 0);
@@ -2101,6 +2254,9 @@ namespace WordCraft
             esh.Children.Add(eqHeaderBtns);
             esh.Children.Add(SectionTitle("文档已有公式（插交叉引用 / 定位）"));
             eqScan.Children.Add(esh);
+
+            _chkNormEqFmt = new CheckBox { Content = "重排/调整从属/加子公式时统一独立公式居中与右编号格式", IsChecked = true, FontSize = 10.5, Foreground = MutedBrush, Margin = new Thickness(0, 4, 0, 2) };
+            eqScan.Children.Add(_chkNormEqFmt);
 
             StackPanel eqRefFmtRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 2) };
             eqRefFmtRow.Children.Add(new TextBlock { Text = "引用显示:", FontSize = 10.5, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
@@ -2136,6 +2292,10 @@ namespace WordCraft
                     int n = _word.FormatAllImagesInDoc(14.0, _trackToggle.IsChecked == true);
                     SetStatus("已规范化全文 " + n + " 张图片");
                 });
+            }));
+            sCard.Children.Add(WideButton("扫描伪引用（审阅转交叉引用）", "自动识别手打的 [1]/[1-3]、图1、表2、式(1)，逐条预览确认并转为可跳转域", delegate
+            {
+                OpenFakeCitationWindow();
             }));
             sCard.Children.Add(WideButton("一键刷新全文目录与所有域代码", "同步目录页码、题注编号与交叉引用", delegate
             {
@@ -2201,6 +2361,7 @@ namespace WordCraft
 
         private void RefreshNavigatorOutline()
         {
+            if (_navOutlinePanel == null) return;
             RunAction("扫描文档结构", delegate
             {
                 List<NavOutlineItem> items = _word.ScanDocumentOutline();
@@ -2521,6 +2682,215 @@ namespace WordCraft
             catch { }
         }
 
+        private void AutoScanActiveDocumentIfNeeded(bool force)
+        {
+            if (_isBusy) return;
+            try
+            {
+                string docKey = _word.GetActiveDocumentKey();
+                if (docKey.Length == 0)
+                {
+                    if (_lastAutoScannedDocKey.Length > 0 || _lastAssetsScannedDocKey.Length > 0 || _references.Count > 0 || _images.Count > 0 || _tables.Count > 0)
+                    {
+                        _lastAutoScannedDocKey = "";
+                        _lastAssetsScannedDocKey = "";
+                        _lastScannedBibDocKey = "";
+                        _references = new List<ReferenceItem>();
+                        _images = new List<ImageAssetItem>();
+                        _tables = new List<TableAssetItem>();
+                        RefreshRefListUi();
+                        RefreshImagePoolUi();
+                        RefreshTablePoolUi();
+                        UpdateFakeCitationBanner(new List<CitationAuditItem>());
+                    }
+                    return;
+                }
+                if (!force && docKey == _lastAutoScannedDocKey) return;
+                _lastAutoScannedDocKey = docKey;
+
+                bool assetsBuilt = (_navViews != null && _navViews.Length > 2 && _navViews[2] != null);
+                if (assetsBuilt)
+                {
+                    _lastAssetsScannedDocKey = docKey;
+                    _lastScannedBibDocKey = docKey;
+                    RefreshDocumentObjectScansSilent();
+                    RefreshEquationScans(false);
+                    SyncPendingPoolsForActiveDoc();
+                    SyncReferencesForActiveDoc(false);
+                }
+
+                // Beta auto citation audit is OFF by default so Word startup stays snappy!
+                if (_settings != null && _settings.AutoCitationAuditEnabled)
+                {
+                    Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, (Action)delegate
+                    {
+                        try
+                        {
+                            if (!assetsBuilt && docKey != _lastScannedBibDocKey)
+                            {
+                                _lastScannedBibDocKey = docKey;
+                                SyncReferencesForActiveDoc(false);
+                            }
+                            RefreshAutoFakeCitationCheck(false);
+                        }
+                        catch { }
+                    });
+                }
+                else
+                {
+                    UpdateFakeCitationBanner(new List<CitationAuditItem>());
+                }
+            }
+            catch { }
+        }
+
+        private void RefreshAutoFakeCitationCheck(bool announce)
+        {
+            Action work = delegate
+            {
+                List<CitationAuditItem> found = _word.ScanCitationAudit(_references);
+                UpdateFakeCitationBanner(found);
+                if (announce)
+                {
+                    int susp = 0;
+                    int cites = 0;
+                    for (int i = 0; i < found.Count; i++)
+                    {
+                        if (found[i].IsSuspicious) susp++;
+                        if (found[i].DetectedRole == "citation") cites++;
+                    }
+                    SetStatus((susp > 0 || cites > 0)
+                        ? ("预检完成：发现 " + cites + " 处伪引用、" + susp + " 处可疑标号，建议先打开核对工作台确认")
+                        : "预检完成：未发现伪引用或可疑图/表标号");
+                }
+            };
+            if (announce) RunAction("扫描伪引用与标号", work);
+            else
+            {
+                try { work(); } catch { }
+            }
+        }
+
+        private void UpdateFakeCitationBanner(List<CitationAuditItem> found)
+        {
+            _cachedAuditItems = found ?? new List<CitationAuditItem>();
+            if (_fakeCiteBannerCard == null || _fakeCiteBannerTitle == null || _fakeCiteBannerDesc == null || _btnOpenFakeCiteFromBanner == null) return;
+
+            bool autoOn = (_settings != null && _settings.AutoCitationAuditEnabled);
+            if (!autoOn && _cachedAuditItems.Count == 0)
+            {
+                _fakeCiteBannerCard.Background = new SolidColorBrush(Color.FromRgb(248, 250, 252));
+                _fakeCiteBannerCard.BorderBrush = new SolidColorBrush(Color.FromRgb(203, 213, 225));
+                _fakeCiteBannerTitle.Foreground = TextBrush;
+                _fakeCiteBannerTitle.Text = "引用关系识别（默认关闭）";
+                _fakeCiteBannerDesc.Foreground = MutedBrush;
+                _fakeCiteBannerDesc.Text = "默认关闭以加快 Word 启动；不影响顶部黄色段落格式报警。需要时可手动打开工作台或开启右上角开关。";
+                _btnOpenFakeCiteFromBanner.Content = "打开核对工作台 (Beta)";
+                return;
+            }
+
+            int susp = 0;
+            int cites = 0;
+            int targets = 0;
+            for (int i = 0; i < _cachedAuditItems.Count; i++)
+            {
+                CitationAuditItem it = _cachedAuditItems[i];
+                if (it.IsSuspicious) susp++;
+                if (it.DetectedRole == "citation") cites++;
+                else if (it.DetectedRole == "target") targets++;
+            }
+
+            // Use calm slate/indigo Beta styling — NEVER duplicate the top amber paragraph-format _diagBanner!
+            _fakeCiteBannerCard.Background = new SolidColorBrush(Color.FromRgb(238, 242, 255));
+            _fakeCiteBannerCard.BorderBrush = new SolidColorBrush(Color.FromRgb(165, 180, 252));
+            _fakeCiteBannerTitle.Foreground = new SolidColorBrush(Color.FromRgb(55, 48, 163));
+            _fakeCiteBannerDesc.Foreground = new SolidColorBrush(Color.FromRgb(67, 56, 202));
+
+            if (susp > 0 || cites > 0 || targets > 0)
+            {
+                _fakeCiteBannerTitle.Text = "待确认引用 " + cites + " · 对象 " + targets + (susp > 0 ? ("（可疑 " + susp + "）") : "");
+                _fakeCiteBannerDesc.Text = "请打开工作台逐项确认，也可在 Word 中框选补充或修改标号；未勾选确认的条目不会被修改。";
+                _btnOpenFakeCiteFromBanner.Content = "打开核对工作台 (Beta)";
+            }
+            else
+            {
+                _fakeCiteBannerTitle.Text = "未扫描到编号或伪引用";
+                _fakeCiteBannerDesc.Text = "如文档使用特殊编号格式，可打开工作台用光标框选手动加入引用与对象。";
+                _btnOpenFakeCiteFromBanner.Content = "打开核对工作台 (Beta)";
+            }
+        }
+
+        private void OpenFakeCitationWindow()
+        {
+            OpenFakeCitationWindow(false);
+        }
+
+        private void OpenFakeCitationWindow(bool preferCached)
+        {
+            RunAction("打开编号与引用核对工作台", delegate
+            {
+                string style = _cbRefStyle != null ? (Convert.ToString(_cbRefStyle.SelectedItem) ?? "GBT7714") : "GBT7714";
+                List<CitationAuditItem> found = (preferCached && _cachedAuditItems != null && _cachedAuditItems.Count > 0)
+                    ? new List<CitationAuditItem>(_cachedAuditItems)
+                    : _word.ScanCitationAudit(_references);
+                UpdateFakeCitationBanner(found);
+                if (_auditWindow != null)
+                {
+                    try { _auditWindow.Close(); } catch { }
+                    _auditWindow = null;
+                }
+                _auditWindow = new CitationAuditWindow(
+                    found,
+                    delegate()
+                    {
+                        List<CitationAuditItem> rescan = _word.ScanCitationAudit(_references);
+                        UpdateFakeCitationBanner(rescan);
+                        return rescan;
+                    },
+                    delegate(int s, int e)
+                    {
+                        try { _word.HighlightRange(s, e); }
+                        catch (Exception ex) { SetStatus("定位失败: " + ex.Message); }
+                    },
+                    delegate(int s, int e)
+                    {
+                        try { _word.JumpToTargetRange(s, e); }
+                        catch (Exception ex) { SetStatus("跳转目标失败: " + ex.Message); }
+                    },
+                    delegate(List<CitationAuditItem> list)
+                    {
+                        int cnt = _word.ApplyCitationAudit(list, _references, style, _trackToggle.IsChecked == true);
+                        RefreshDocumentObjectScansSilent();
+                        RefreshEquationScans(false);
+                        SetStatus("已应用 " + cnt + " 项已确认结果（Ctrl+Z 可单步撤销）");
+                        return cnt;
+                    },
+                    delegate(string role)
+                    {
+                        return _word.CaptureSelectionAsAuditItem(role, _references);
+                    },
+                    delegate(CitationAuditItem it)
+                    {
+                        _word.ReplaceAuditItemFromSelection(it);
+                    },
+                    delegate()
+                    {
+                        int ss;
+                        int se;
+                        return _word.TryGetSelectionBounds(out ss, out se) ? new int[] { ss, se } : null;
+                    });
+                _auditWindow.Closed += delegate
+                {
+                    _auditWindow = null;
+                    RefreshDocumentObjectScansSilent();
+                    RefreshEquationScans(false);
+                    RefreshAutoFakeCitationCheck(false);
+                };
+                _auditWindow.Show();
+                SetStatus("已打开核对工作台：共 " + found.Count + " 条编号与引用条目");
+            });
+        }
+
         private void HandleFetchDoi()
         {
             string doi = _tbDoi.Text.Trim();
@@ -2531,13 +2901,14 @@ namespace WordCraft
                 try
                 {
                     ReferenceItem item = ChineseTypography.FetchDoiMetadata(doi);
+                    item.IsUserAdded = true;
                     Dispatcher.Invoke(delegate
                     {
                         _references.Add(item);
-                        PersistReferences();
+                        PersistAssetDraftsForActiveDoc();
                         _tbDoi.Text = "";
                         RefreshRefListUi();
-                        SetStatus("DOI 解析成功并已保存: " + item.Title);
+                        SetStatus("DOI 解析成功并已加入本文档文献池: " + item.Title);
                     });
                 }
                 catch (Exception ex)
@@ -2547,9 +2918,34 @@ namespace WordCraft
             });
         }
 
-        private void PersistReferences()
+        private void PersistAssetDraftsForActiveDoc()
         {
-            try { TemplateParser.SaveReferences(_references); } catch { }
+            try
+            {
+                string docKey = _word.GetActiveDocumentKey();
+                DocumentAssetDrafts drafts = new DocumentAssetDrafts();
+                for (int i = 0; i < _references.Count; i++)
+                {
+                    if (_references[i] != null && _references[i].IsUserAdded)
+                    {
+                        drafts.ReferenceDrafts.Add(_references[i]);
+                    }
+                }
+                if (_images != null) drafts.Images.AddRange(_images);
+                if (_tables != null) drafts.Tables.AddRange(_tables);
+                TemplateParser.SaveAssetDraftsForDocument(docKey, drafts);
+            }
+            catch { }
+        }
+
+        private void SyncPendingPoolsForActiveDoc()
+        {
+            string docKey = _word.GetActiveDocumentKey();
+            DocumentAssetDrafts drafts = TemplateParser.LoadAssetDraftsForDocument(docKey);
+            _images = drafts.Images ?? new List<ImageAssetItem>();
+            _tables = drafts.Tables ?? new List<TableAssetItem>();
+            RefreshImagePoolUi();
+            RefreshTablePoolUi();
         }
 
         private static string NormalizeRefKey(string text)
@@ -2558,52 +2954,68 @@ namespace WordCraft
             return text.Trim().TrimEnd('.', '。').ToLowerInvariant();
         }
 
-        private void ImportReferencesFromActiveDoc(bool showEmptyStatus)
+        private void SyncReferencesForActiveDoc(bool showStatus)
         {
+            string docKey = _word.GetActiveDocumentKey();
+            _lastScannedBibDocKey = docKey;
             List<ReferenceItem> docRefs = _word.ScanDocumentBibliography();
-            if (docRefs.Count == 0)
-            {
-                if (showEmptyStatus) SetStatus("当前文档未检测到「参考文献」或「References」列表");
-                return;
-            }
+            string style = (_cbRefStyle != null ? Convert.ToString(_cbRefStyle.SelectedItem) : null) ?? "GBT7714";
 
-            string style = Convert.ToString(_cbRefStyle.SelectedItem) ?? "GBT7714";
-            HashSet<string> existingKeys = new HashSet<string>();
-            for (int i = 0; i < _references.Count; i++)
-            {
-                string fk = NormalizeRefKey(ChineseTypography.FormatReference(_references[i], style));
-                if (fk.Length > 0) existingKeys.Add(fk);
-                string rk = NormalizeRefKey(_references[i].RawText);
-                if (rk.Length > 0) existingKeys.Add(rk);
-                string tk = NormalizeRefKey(_references[i].Title);
-                if (tk.Length > 0) existingKeys.Add(tk);
-            }
-
-            int added = 0;
+            _references = new List<ReferenceItem>();
+            HashSet<string> seenKeys = new HashSet<string>();
             for (int i = 0; i < docRefs.Count; i++)
             {
                 ReferenceItem dr = docRefs[i];
-                string dk = NormalizeRefKey(dr.RawText);
-                if (dk.Length > 0 && existingKeys.Contains(dk)) continue;
+                dr.IsUserAdded = false;
                 _references.Add(dr);
-                if (dk.Length > 0) existingKeys.Add(dk);
-                added++;
+                string fk = NormalizeRefKey(ChineseTypography.FormatReference(dr, style));
+                if (fk.Length > 0) seenKeys.Add(fk);
+                string rk = NormalizeRefKey(dr.RawText);
+                if (rk.Length > 0) seenKeys.Add(rk);
+                string tk = NormalizeRefKey(dr.Title);
+                if (tk.Length > 0) seenKeys.Add(tk);
             }
 
-            if (added > 0)
+            int draftsAdded = 0;
+            List<ReferenceItem> savedDrafts = TemplateParser.LoadAssetDraftsForDocument(docKey).ReferenceDrafts;
+            for (int i = 0; i < savedDrafts.Count; i++)
             {
-                PersistReferences();
-                RefreshRefListUi();
-                SetStatus("已从当前文档识别导入 " + added + " 条参考文献（文档共 " + docRefs.Count + " 条）");
+                ReferenceItem sd = savedDrafts[i];
+                if (sd == null) continue;
+                string dk = NormalizeRefKey(sd.RawText);
+                string dt = NormalizeRefKey(sd.Title);
+                string df = NormalizeRefKey(ChineseTypography.FormatReference(sd, style));
+                if ((dk.Length > 0 && seenKeys.Contains(dk)) ||
+                    (dt.Length > 0 && seenKeys.Contains(dt)) ||
+                    (df.Length > 0 && seenKeys.Contains(df)))
+                {
+                    continue;
+                }
+                sd.IsUserAdded = true;
+                _references.Add(sd);
+                if (dk.Length > 0) seenKeys.Add(dk);
+                if (dt.Length > 0) seenKeys.Add(dt);
+                if (df.Length > 0) seenKeys.Add(df);
+                draftsAdded++;
             }
-            else if (showEmptyStatus)
+
+            RefreshRefListUi();
+            if (showStatus)
             {
-                SetStatus("当前文档共有 " + docRefs.Count + " 条参考文献，已全部存在于文献池中");
+                if (_references.Count == 0)
+                {
+                    SetStatus("当前文档未检测到「参考文献」或「References」列表");
+                }
+                else
+                {
+                    SetStatus("已识别当前文档 " + docRefs.Count + " 条参考文献" + (draftsAdded > 0 ? ("（含 " + draftsAdded + " 条本文档未写入草稿）") : ""));
+                }
             }
         }
 
         private void RefreshCustomStylesUi()
         {
+            if (_customStylesPanel == null) return;
             _customStylesPanel.Children.Clear();
             if (_customStyles.Count == 0)
             {
@@ -2665,6 +3077,7 @@ namespace WordCraft
 
         private void RefreshRefListUi()
         {
+            if (_refListPanel == null) return;
             _refListPanel.Children.Clear();
             if (_references.Count == 0)
             {
@@ -2688,8 +3101,8 @@ namespace WordCraft
                         SetStatus("已插入可跳转上标交叉引用 [" + (idx + 1) + "]（Ctrl+点击跳转）并同步文末文献表");
                     });
                 }));
-                if (idx > 0) btns.Children.Add(StyledButton("↑", "SecondaryBtnStyle", delegate { ReferenceItem t = _references[idx - 1]; _references[idx - 1] = _references[idx]; _references[idx] = t; PersistReferences(); RefreshRefListUi(); }));
-                btns.Children.Add(StyledButton("删", "SecondaryBtnStyle", delegate { _references.RemoveAt(idx); PersistReferences(); RefreshRefListUi(); }));
+                if (idx > 0) btns.Children.Add(StyledButton("↑", "SecondaryBtnStyle", delegate { ReferenceItem t = _references[idx - 1]; _references[idx - 1] = _references[idx]; _references[idx] = t; PersistAssetDraftsForActiveDoc(); RefreshRefListUi(); }));
+                btns.Children.Add(StyledButton("删", "SecondaryBtnStyle", delegate { _references.RemoveAt(idx); PersistAssetDraftsForActiveDoc(); RefreshRefListUi(); }));
                 sp.Children.Add(btns);
                 card.Child = sp;
                 _refListPanel.Children.Add(card);
@@ -2698,6 +3111,7 @@ namespace WordCraft
 
         private void RefreshImagePoolUi()
         {
+            if (_imgPoolPanel == null) return;
             _imgPoolPanel.Children.Clear();
             if (_images.Count == 0)
             {
@@ -2712,10 +3126,12 @@ namespace WordCraft
                 StackPanel sp = new StackPanel();
                 TextBox tbCap = new TextBox { Text = item.Caption, Margin = new Thickness(0, 0, 0, 4) };
                 tbCap.TextChanged += delegate { item.Caption = tbCap.Text; };
+                tbCap.LostFocus += delegate { PersistAssetDraftsForActiveDoc(); };
                 sp.Children.Add(tbCap);
                 WrapPanel row = new WrapPanel();
                 TextBox tbW = new TextBox { Width = 44, Text = item.WidthCm.ToString("0.#"), Margin = new Thickness(0, 0, 4, 0) };
                 tbW.TextChanged += delegate { item.WidthCm = ParseD(tbW.Text, 14.0); };
+                tbW.LostFocus += delegate { PersistAssetDraftsForActiveDoc(); };
                 row.Children.Add(new TextBlock { Text = "宽cm:", VerticalAlignment = VerticalAlignment.Center, FontSize = 11, Margin = new Thickness(0, 0, 2, 0) });
                 row.Children.Add(tbW);
                 row.Children.Add(StyledButton("此处插图+图注", "PrimaryBtnStyle", delegate
@@ -2727,7 +3143,7 @@ namespace WordCraft
                         SetStatus("已居中插入图片并插入" + (cAlign == 0 ? "居左" : "居中") + "图注");
                     });
                 }));
-                row.Children.Add(StyledButton("删", "SecondaryBtnStyle", delegate { _images.RemoveAt(idx); RefreshImagePoolUi(); }));
+                row.Children.Add(StyledButton("删", "SecondaryBtnStyle", delegate { _images.RemoveAt(idx); PersistAssetDraftsForActiveDoc(); RefreshImagePoolUi(); }));
                 sp.Children.Add(row);
                 card.Child = sp;
                 _imgPoolPanel.Children.Add(card);
@@ -2736,6 +3152,7 @@ namespace WordCraft
 
         private void RefreshTablePoolUi()
         {
+            if (_tablePoolPanel == null) return;
             _tablePoolPanel.Children.Clear();
             if (_tables.Count == 0)
             {
@@ -2749,7 +3166,7 @@ namespace WordCraft
                 Border card = new Border { Background = BgBrush, BorderBrush = CardBorderBrush, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(7), Padding = new Thickness(7), Margin = new Thickness(0, 0, 0, 5) };
                 StackPanel stack = new StackPanel();
                 DockPanel headerRow = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
-                Button del = StyledButton("删", "SecondaryBtnStyle", delegate { _tables.RemoveAt(idx); RefreshTablePoolUi(); });
+                Button del = StyledButton("删", "SecondaryBtnStyle", delegate { _tables.RemoveAt(idx); PersistAssetDraftsForActiveDoc(); RefreshTablePoolUi(); });
                 del.Padding = new Thickness(6, 1, 6, 1);
                 del.Margin = new Thickness(0);
                 del.VerticalAlignment = VerticalAlignment.Center;
@@ -2863,65 +3280,125 @@ namespace WordCraft
 
         private void RefreshDocumentObjectScansCore(bool announce)
         {
+            if (_docFigListPanel == null || _docTableListPanel == null) return;
             List<DocumentObjectItem> all = _word.ScanDocumentFiguresAndTables();
             _docFigListPanel.Children.Clear();
             _docTableListPanel.Children.Clear();
-            int figs = 0; int tbls = 0; int uncapTbls = 0;
-            foreach (DocumentObjectItem obj in all)
+
+            List<DocumentObjectItem> figItems = new List<DocumentObjectItem>();
+            List<string> figLabels = new List<string>();
+            List<DocumentObjectItem> tblItems = new List<DocumentObjectItem>();
+            List<string> tblLabels = new List<string>();
+            List<DocumentObjectItem> uncapItems = new List<DocumentObjectItem>();
+
+            for (int i = 0; i < all.Count; i++)
             {
-                DocumentObjectItem cur = obj;
+                DocumentObjectItem obj = all[i];
+                if (obj.Kind == "figure") { figItems.Add(obj); figLabels.Add(obj.Label ?? ""); }
+                else if (obj.Kind == "table") { tblItems.Add(obj); tblLabels.Add(obj.Label ?? ""); }
+                else if (obj.Kind == "table_nocap") { uncapItems.Add(obj); }
+            }
+
+            bool[] figChildFlags = WordService.InferChildFlagsFromLabels(figLabels);
+            bool[] tblChildFlags = WordService.InferChildFlagsFromLabels(tblLabels);
+
+            for (int i = 0; i < figItems.Count; i++)
+            {
+                _docFigListPanel.Children.Add(BuildCaptionObjectRow(figItems[i], i, i < figChildFlags.Length && figChildFlags[i]));
+            }
+            for (int i = 0; i < tblItems.Count; i++)
+            {
+                _docTableListPanel.Children.Add(BuildCaptionObjectRow(tblItems[i], i, i < tblChildFlags.Length && tblChildFlags[i]));
+            }
+            for (int i = 0; i < uncapItems.Count; i++)
+            {
+                DocumentObjectItem cur = uncapItems[i];
                 DockPanel row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
                 Button jBtn = StyledButton("定位", "SecondaryBtnStyle", delegate { _word.JumpToRangeStart(cur.RangeStart); });
-                jBtn.Padding = new Thickness(6, 1, 6, 1);
+                jBtn.Padding = new Thickness(5, 1, 5, 1);
                 jBtn.Margin = new Thickness(0);
                 jBtn.VerticalAlignment = VerticalAlignment.Center;
                 DockPanel.SetDock(jBtn, Dock.Right);
                 row.Children.Add(jBtn);
 
-                if (cur.Kind == "table_nocap")
+                Button addCapBtn = StyledButton("补表题", "PrimaryBtnStyle", delegate
                 {
-                    Button addCapBtn = StyledButton("补表题并引用", "PrimaryBtnStyle", delegate
+                    RunAction("在表格上方补加表题", delegate
                     {
-                        RunAction("补表题并引用", delegate
-                        {
-                            int cAlign = GetAlignFromCombo(_cbTblCaptionAlign);
-                            string lbl = _word.AddCaptionAndCrossRefForTable(cur.RangeStart, cAlign, _trackToggle.IsChecked == true);
-                            RefreshDocumentObjectScansSilent();
-                            SetStatus("已补加「" + lbl + "」并插入可跳转交叉引用（Ctrl+点击跳转）");
-                        });
+                        int cAlign = GetAlignFromCombo(_cbTblCaptionAlign);
+                        bool normTbl = _chkNormTblFmt == null || _chkNormTblFmt.IsChecked == true;
+                        string lbl = _word.AddCaptionAboveTable(cur.RangeStart, cAlign, normTbl, _trackToggle.IsChecked == true);
+                        RefreshDocumentObjectScansSilent();
+                        SetStatus("已在表格正上方居中补加「" + lbl + "」，请修改表名后将光标点到正文再点「插引用」");
                     });
-                    addCapBtn.Padding = new Thickness(6, 1, 6, 1);
-                    addCapBtn.Margin = new Thickness(0, 0, 4, 0);
-                    addCapBtn.VerticalAlignment = VerticalAlignment.Center;
-                    DockPanel.SetDock(addCapBtn, Dock.Right);
-                    row.Children.Add(addCapBtn);
-                    row.Children.Add(new TextBlock { Text = cur.FullText, FontSize = 11, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
-                    _docTableListPanel.Children.Add(row);
-                    uncapTbls++;
-                }
-                else
-                {
-                    Button rBtn = StyledButton("插引用", "PrimaryBtnStyle", delegate
-                    {
-                        RunAction("插引用", delegate
-                        {
-                            _word.InsertObjectCrossReference(cur.Kind, cur.Label, cur.FullText, cur.RangeStart, _trackToggle.IsChecked == true);
-                            SetStatus("已插入可跳转交叉引用「" + cur.Label + "」（Ctrl+点击跳转）");
-                        });
-                    });
-                    rBtn.Padding = new Thickness(6, 1, 6, 1);
-                    rBtn.Margin = new Thickness(0, 0, 4, 0);
-                    rBtn.VerticalAlignment = VerticalAlignment.Center;
-                    DockPanel.SetDock(rBtn, Dock.Right);
-                    row.Children.Add(rBtn);
-                    row.Children.Add(new TextBlock { Text = cur.FullText, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
-                    if (cur.Kind == "figure") { _docFigListPanel.Children.Add(row); figs++; }
-                    else { _docTableListPanel.Children.Add(row); tbls++; }
-                }
+                });
+                addCapBtn.ToolTip = "在表格正上方表外居中插入表题；补完后将光标点到正文再点「插引用」";
+                addCapBtn.Padding = new Thickness(5, 1, 5, 1);
+                addCapBtn.Margin = new Thickness(0, 0, 3, 0);
+                addCapBtn.VerticalAlignment = VerticalAlignment.Center;
+                DockPanel.SetDock(addCapBtn, Dock.Right);
+                row.Children.Add(addCapBtn);
+                row.Children.Add(new TextBlock { Text = cur.FullText, FontSize = 11, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+                _docTableListPanel.Children.Add(row);
             }
-            if (figs == 0) _docFigListPanel.Children.Add(new TextBlock { Text = "未扫描到图题。", FontSize = 11, Foreground = MutedBrush });
-            if (tbls == 0 && uncapTbls == 0) _docTableListPanel.Children.Add(new TextBlock { Text = "未扫描到表格。", FontSize = 11, Foreground = MutedBrush });
-            if (announce) SetStatus("扫描完成：" + figs + " 张图、" + tbls + " 张有题表" + (uncapTbls > 0 ? ("、" + uncapTbls + " 张未加表题表") : ""));
+
+            if (figItems.Count == 0) _docFigListPanel.Children.Add(new TextBlock { Text = "未扫描到图题。", FontSize = 11, Foreground = MutedBrush });
+            if (tblItems.Count == 0 && uncapItems.Count == 0) _docTableListPanel.Children.Add(new TextBlock { Text = "未扫描到表格。", FontSize = 11, Foreground = MutedBrush });
+            if (announce) SetStatus("扫描完成：" + figItems.Count + " 张图、" + tblItems.Count + " 张有题表" + (uncapItems.Count > 0 ? ("、" + uncapItems.Count + " 张未加表题表") : ""));
+        }
+
+        private DockPanel BuildCaptionObjectRow(DocumentObjectItem cur, int idx, bool isChild)
+        {
+            DockPanel row = new DockPanel { Margin = new Thickness(isChild ? 12 : 0, 2, 0, 2) };
+
+            Button jBtn = StyledButton("定位", "SecondaryBtnStyle", delegate { _word.JumpToRangeStart(cur.RangeStart); });
+            jBtn.Padding = new Thickness(5, 1, 5, 1);
+            jBtn.Margin = new Thickness(0);
+            jBtn.VerticalAlignment = VerticalAlignment.Center;
+            DockPanel.SetDock(jBtn, Dock.Right);
+            row.Children.Add(jBtn);
+
+            Button rBtn = StyledButton("插引用", "PrimaryBtnStyle", delegate
+            {
+                RunAction("插引用", delegate
+                {
+                    _word.InsertObjectCrossReference(cur.Kind, cur.Label, cur.FullText, cur.RangeStart, _trackToggle.IsChecked == true);
+                    SetStatus("已插入可跳转交叉引用「" + cur.Label + "」（Ctrl+点击跳转）");
+                });
+            });
+            rBtn.Padding = new Thickness(5, 1, 5, 1);
+            rBtn.Margin = new Thickness(0, 0, 3, 0);
+            rBtn.VerticalAlignment = VerticalAlignment.Center;
+            DockPanel.SetDock(rBtn, Dock.Right);
+            row.Children.Add(rBtn);
+
+            if (idx > 0)
+            {
+                bool targetMakeChild = !isChild;
+                Button subBtn = StyledButton(isChild ? "↑主" : "↳子", "SecondaryBtnStyle", delegate
+                {
+                    RunAction(targetMakeChild ? "设为子项编号" : "升为主项编号", delegate
+                    {
+                        bool norm = cur.Kind == "figure"
+                            ? (_chkNormFigFmt == null || _chkNormFigFmt.IsChecked == true)
+                            : (_chkNormTblFmt == null || _chkNormTblFmt.IsChecked == true);
+                        _word.SetCaptionSubordinate(cur.Kind, idx, targetMakeChild, norm, _trackToggle.IsChecked == true);
+                        RefreshDocumentObjectScansSilent();
+                        SetStatus(targetMakeChild ? "已设为上一项的子项（编号已联动为 k-1、k-2 并更新引用）" : "已升回独立主项（并已同步更新交叉引用）");
+                    });
+                });
+                subBtn.ToolTip = isChild ? "升回独立主项（取消从属关系）" : "设为上一项的子项（合并为 k-1、k-2）";
+                subBtn.Padding = new Thickness(4, 1, 4, 1);
+                subBtn.Margin = new Thickness(0, 0, 3, 0);
+                subBtn.VerticalAlignment = VerticalAlignment.Center;
+                DockPanel.SetDock(subBtn, Dock.Right);
+                row.Children.Add(subBtn);
+            }
+
+            string display = isChild ? ("└ " + cur.FullText) : cur.FullText;
+            TextBlock tb = new TextBlock { Text = display, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = cur.FullText };
+            row.Children.Add(tb);
+            return row;
         }
 
         private Button MakeMathActionKey(string text, string tip, RoutedEventHandler onClick)
@@ -2985,19 +3462,49 @@ namespace WordCraft
             {
                 List<DocumentObjectItem> eqs = _word.ScanDocumentEquations();
                 _docEqListPanel.Children.Clear();
+
+                List<DocumentObjectItem> numberedSorted = new List<DocumentObjectItem>();
+                for (int i = 0; i < eqs.Count; i++)
+                {
+                    if (eqs[i].LabelStart >= 0 && eqs[i].LabelEnd > eqs[i].LabelStart)
+                    {
+                        numberedSorted.Add(eqs[i]);
+                    }
+                }
+                numberedSorted.Sort(delegate(DocumentObjectItem a, DocumentObjectItem b)
+                {
+                    return a.LabelStart.CompareTo(b.LabelStart);
+                });
+                List<string> numLabels = new List<string>();
+                for (int i = 0; i < numberedSorted.Count; i++) numLabels.Add(numberedSorted[i].Label ?? "");
+                bool[] eqChildFlags = WordService.InferChildFlagsFromLabels(numLabels);
+                Dictionary<int, int> rangeToNumIdx = new Dictionary<int, int>();
+                for (int i = 0; i < numberedSorted.Count; i++)
+                {
+                    rangeToNumIdx[numberedSorted[i].LabelStart] = i;
+                }
+
                 foreach (DocumentObjectItem obj in eqs)
                 {
                     DocumentObjectItem cur = obj;
                     bool hasNum = cur.LabelStart >= 0 && cur.LabelEnd > cur.LabelStart;
-                    DockPanel row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+                    int numIdx = -1;
+                    bool isChild = false;
+                    if (hasNum && rangeToNumIdx.TryGetValue(cur.LabelStart, out numIdx))
+                    {
+                        isChild = numIdx < eqChildFlags.Length && eqChildFlags[numIdx];
+                    }
+
+                    DockPanel row = new DockPanel { Margin = new Thickness(isChild ? 12 : 0, 2, 0, 2) };
                     Button jBtn = StyledButton("定位", "SecondaryBtnStyle", delegate { _word.JumpToRangeStart(cur.RangeStart); });
-                    jBtn.Padding = new Thickness(6, 1, 6, 1);
+                    jBtn.Padding = new Thickness(5, 1, 5, 1);
                     jBtn.Margin = new Thickness(0);
                     jBtn.VerticalAlignment = VerticalAlignment.Center;
                     DockPanel.SetDock(jBtn, Dock.Right);
                     row.Children.Add(jBtn);
-                    if (hasNum)
+                    if (hasNum && numIdx >= 0)
                     {
+                        int capturedNumIdx = numIdx;
                         Button rBtn = StyledButton("插引用", "PrimaryBtnStyle", delegate
                         {
                             RunAction("插公式引用", delegate
@@ -3007,13 +3514,53 @@ namespace WordCraft
                                 SetStatus("已插入可跳转公式交叉引用「" + (withShi ? "式" : "") + cur.Label + "」（Ctrl+点击跳转）");
                             });
                         });
-                        rBtn.Padding = new Thickness(6, 1, 6, 1);
-                        rBtn.Margin = new Thickness(0, 0, 4, 0);
+                        rBtn.Padding = new Thickness(5, 1, 5, 1);
+                        rBtn.Margin = new Thickness(0, 0, 3, 0);
                         rBtn.VerticalAlignment = VerticalAlignment.Center;
                         DockPanel.SetDock(rBtn, Dock.Right);
                         row.Children.Add(rBtn);
+
+                        Button addSubBtn = StyledButton("+子", "SecondaryBtnStyle", delegate
+                        {
+                            string expr = _mathEditor != null ? _mathEditor.ToWordLinear() : "";
+                            RunAction("添加子公式", delegate
+                            {
+                                bool norm = _chkNormEqFmt == null || _chkNormEqFmt.IsChecked == true;
+                                string lbl = _word.InsertSubEquationAfter(capturedNumIdx, expr, norm, _trackToggle.IsChecked == true);
+                                RefreshEquationScans(false);
+                                SetStatus("已添加子公式 " + lbl + "（同组公式已自动重排、统一格式并更新交叉引用）");
+                            });
+                        });
+                        addSubBtn.ToolTip = "在该公式组正下方插入新子公式（使用上方编辑器内容；编号自动变为 k-1、k-2…）";
+                        addSubBtn.Padding = new Thickness(4, 1, 4, 1);
+                        addSubBtn.Margin = new Thickness(0, 0, 3, 0);
+                        addSubBtn.VerticalAlignment = VerticalAlignment.Center;
+                        DockPanel.SetDock(addSubBtn, Dock.Right);
+                        row.Children.Add(addSubBtn);
+
+                        if (capturedNumIdx > 0)
+                        {
+                            bool targetMakeChild = !isChild;
+                            Button subBtn = StyledButton(isChild ? "↑主" : "↳子", "SecondaryBtnStyle", delegate
+                            {
+                                RunAction(targetMakeChild ? "设为子公式编号" : "升为主公式编号", delegate
+                                {
+                                    bool norm = _chkNormEqFmt == null || _chkNormEqFmt.IsChecked == true;
+                                    _word.SetEquationSubordinate(capturedNumIdx, targetMakeChild, norm, _trackToggle.IsChecked == true);
+                                    RefreshEquationScans(false);
+                                    SetStatus(targetMakeChild ? "已设为上一公式的子公式（编号已联动为 k-1、k-2 并更新引用）" : "已升回独立主公式（并已同步更新交叉引用）");
+                                });
+                            });
+                            subBtn.ToolTip = isChild ? "升回独立主公式（取消从属关系）" : "设为上一公式的子公式（合并为 k-1、k-2）";
+                            subBtn.Padding = new Thickness(4, 1, 4, 1);
+                            subBtn.Margin = new Thickness(0, 0, 3, 0);
+                            subBtn.VerticalAlignment = VerticalAlignment.Center;
+                            DockPanel.SetDock(subBtn, Dock.Right);
+                            row.Children.Add(subBtn);
+                        }
                     }
-                    row.Children.Add(new TextBlock { Text = cur.FullText, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+                    string display = isChild ? ("└ " + cur.FullText) : cur.FullText;
+                    row.Children.Add(new TextBlock { Text = display, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = cur.FullText });
                     _docEqListPanel.Children.Add(row);
                 }
                 if (eqs.Count == 0)
@@ -3099,6 +3646,7 @@ namespace WordCraft
                     }
                 }
                 BuildTableColsRulerUi(snap.InTable ? snap.TableColPercents : new double[0]);
+                AutoScanActiveDocumentIfNeeded(false);
             }
             catch { }
             finally
@@ -3109,6 +3657,7 @@ namespace WordCraft
 
         private void LoadRulerFromWord()
         {
+            if (_nsFirstLine == null || _nsHanging == null) return;
             try
             {
                 RulerState rs = _word.GetRulerState();
@@ -3142,6 +3691,7 @@ namespace WordCraft
 
         private void BuildTableColsRulerUi(double[] pcts)
         {
+            if (_tableColsPanel == null) return;
             _tableColsPanel.Children.Clear();
             _tableColsPanel.Children.Add(SectionTitle("表格列宽比例"));
             if (pcts == null || pcts.Length == 0)
@@ -3500,16 +4050,27 @@ namespace WordCraft
                 }
             }
 
-            List<string> sysFonts = GetInstalledSystemFonts();
-            for (int i = 0; i < sysFonts.Count; i++)
-            {
-                if (added.Add(sysFonts[i])) cb.Items.Add(sysFonts[i]);
-            }
-
             if (cb.Items.Count > 0)
             {
                 cb.SelectedIndex = Math.Max(0, Math.Min(defaultIndex, cb.Items.Count - 1));
             }
+
+            // Lazy-load full 240+ system font list ONLY when user opens the dropdown!
+            bool loadedAll = false;
+            cb.DropDownOpened += delegate
+            {
+                if (loadedAll) return;
+                loadedAll = true;
+                try
+                {
+                    List<string> sysFonts = GetInstalledSystemFonts();
+                    for (int i = 0; i < sysFonts.Count; i++)
+                    {
+                        if (added.Add(sysFonts[i])) cb.Items.Add(sysFonts[i]);
+                    }
+                }
+                catch { }
+            };
             return cb;
         }
 

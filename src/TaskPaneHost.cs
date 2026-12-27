@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using System.Windows.Forms.Integration;
@@ -12,17 +13,77 @@ namespace WordCraft
     public class TaskPaneHost : UserControl
     {
         private readonly ElementHost _host;
+        private Label _loadingLabel;
+        private Timer _mountTimer;
+        private WordService _pendingWord;
+        private bool _mounted;
 
         public TaskPaneHost()
         {
-            _host = new ElementHost();
-            _host.Dock = DockStyle.Fill;
+            BackColor = Color.FromArgb(241, 245, 249);
+            _loadingLabel = new Label
+            {
+                Text = "正在加载智排工作台…",
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleCenter,
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Font = new Font("Microsoft YaHei UI", 9.5f)
+            };
+            _host = new ElementHost
+            {
+                Dock = DockStyle.Fill,
+                Visible = false
+            };
             Controls.Add(_host);
+            Controls.Add(_loadingLabel);
         }
 
         public void Initialize(WordService wordService)
         {
-            _host.Child = new MainPanel(wordService);
+            if (_mounted) return;
+            _pendingWord = wordService;
+            StopMountTimer();
+            _mountTimer = new Timer();
+            _mountTimer.Interval = 150;
+            _mountTimer.Tick += OnMountTimerTick;
+            _mountTimer.Start();
+        }
+
+        private void OnMountTimerTick(object sender, EventArgs e)
+        {
+            StopMountTimer();
+            if (_mounted || IsDisposed || _pendingWord == null) return;
+            try
+            {
+                _mounted = true;
+                _host.Child = new MainPanel(_pendingWord);
+                _host.Visible = true;
+                _loadingLabel.Visible = false;
+            }
+            catch
+            {
+                _mounted = false;
+            }
+        }
+
+        private void StopMountTimer()
+        {
+            if (_mountTimer != null)
+            {
+                try { _mountTimer.Stop(); } catch { }
+                try { _mountTimer.Tick -= OnMountTimerTick; } catch { }
+                try { _mountTimer.Dispose(); } catch { }
+                _mountTimer = null;
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                StopMountTimer();
+            }
+            base.Dispose(disposing);
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
